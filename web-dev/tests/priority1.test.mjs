@@ -251,7 +251,7 @@ test("Item 116: the renderer blends the window in before its last pass, as a pic
   assert.match(main, /gfx\.windowPics = windowPictures\(tx, ty\);\n  gfx\.present\(now\);/);
   assert.match(main, /c\.contains\("notext"\) \|\| c\.contains\("in-log"\)\) return \[\]/);
   assert.match(main, /--under-menu/);
-  assert.match(main, /gfx\.present\(vm\.now\(\), false\);/);   // a save's picture is taken without the window
+  assert.match(main, /gfx\.presentForSave\(vm\.now\(\)\);/);   // a save's picture is taken without the window, blur, grain, or parent size class (#54, #59)
   assert.match(css, /\.canvas-window #panel, \.canvas-window #panel2 \{ visibility: hidden; \}/);
 });
 

@@ -70,7 +70,7 @@ const randRange = (r, lo, hi) => lo + (hi - lo) * r();                          
 // x - 0.5 .. x + 0.5 in 960 units, scaled to the framebuffer, then 1 pixel wide).
 export class LogoDust {
   constructor(rand = Math.random) {
-    this.rand = rand; this.cursor = 0;
+    this.rand = rand; this.cursor = 0; this.due = 0;
     this.slots = Array.from({ length: 200 }, () => ({ cell: -1, alpha: 0, life: 0, age: 0, x: 0, y: 0 }));
   }
   get live() { return this.slots.filter((q) => q.cell !== -1); }
@@ -88,9 +88,10 @@ export class LogoDust {
       i = (i + 1) % 200;
     }
   }
-  // Native order: spawn, then draw each live mote and age it (a mote past its life is freed after its last draw).
+  // Native order: spawn (paced at 60 Hz, N2-146), then draw each live mote and age it (a mote past its life is freed after its last draw).
   frame(dt, draw) {
-    this.spawn();
+    this.due = Math.min(2, this.due + dt);
+    while (this.due >= 1 - 1e-6) { this.due -= 1; this.spawn(); }
     for (const q of this.slots) {
       if (q.cell === -1) continue;
       draw(q, triangle(q.age, q.life));
@@ -394,7 +395,8 @@ export const voiceScrollMax = (rows) => Math.max(rows * 122, 113) - 113;
 export class ConfigScroll {
   constructor(max = 0, at = 0) { this.max = Math.max(0, max); this.from = this.target = this.clamp(at); this.t = SCROLLBAR.frames; }
   clamp(v) { return Math.max(0, Math.min(this.max, Math.trunc(v))); }
-  set(v) {
+  set(v, { now = false } = {}) {
+    if (now) { this.jump(v); return; }
     v = this.clamp(v);
     if (v === this.target) return;
     this.from = this.shown();
@@ -402,7 +404,8 @@ export class ConfigScroll {
     this.t = 0;
   }
   jump(v) { this.from = this.target = this.clamp(v); this.t = SCROLLBAR.frames; }
-  step(dt) { this.t = Math.min(SCROLLBAR.frames, this.t + dt); }
+  // N2-149: native 0x2aa80 advances the shared counter twice per 60 Hz frame, settling in ~6 frames (0.1 s).
+  step(dt) { this.t = Math.min(SCROLLBAR.frames, this.t + 2 * dt); }
   shown() {
     const u = this.t / SCROLLBAR.frames;
     const e = u >= 1 ? 1 : -(u * (u - 2));
@@ -645,6 +648,11 @@ export class ChoiceFx {
   }
   // How a row's highlight looks: the glow's alpha (the current row fades in, the one left fades out).
   glow(i) {
+    if (this.state === 4) {
+      if (i === this.cur) return this.alpha * this.t * 0.5;
+      // TODO #145: on a taken choice, untaken row(s) fade their glow over ~35 frames (alpha at 0.028/frame).
+      return this.alpha * 0.5;
+    }
     if (i === this.cur) return this.alpha * this.t * 0.5;
     if (i === this.prev) return this.alpha * (1 - this.t) * 0.5;
     return 0;

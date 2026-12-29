@@ -518,6 +518,7 @@ export class UI {
     this.menuHidden = false;    // the column's cursor goes out whatever has the focus (0x4c370, states 0xe and 0xf)
     this.menuLevel = 1;
     document.getElementById("stage").classList.toggle("menu-blur", blur);
+    if (!blur && this.gfx?.menuSkyPics) { this.gfx.menuSkyOwner = null; this.gfx.menuSkyPics = []; this.gfx.menuSkyReady = false; }
     // the backlog lists the text itself: the page under it is not shown
     document.getElementById("stage").classList.toggle("in-log", screen === "log");
     this.vm.paused = this.vm.running;
@@ -550,6 +551,7 @@ export class UI {
     this.screen = null;
     this.root.style.display = "none";
     this.root.textContent = "";
+    if (this.gfx?.menuSkyPics) { this.gfx.menuSkyOwner = null; this.gfx.menuSkyPics = []; this.gfx.menuSkyReady = false; }
     document.getElementById("stage").classList.remove("menu-blur", "in-log");
     this.vm.resume();
   }
@@ -728,7 +730,7 @@ export class UI {
     prompt.style.transform = `scaleY(${P.scaleY})`;
     prompt.style.opacity = "0";
     page.append(prompt);
-    page.append(sprite("TITLE_PARTS_JA", "titlemenu__c_type-moon", 868, 1000, 184, 64));
+    page.append(sprite("TITLE_PARTS_JA", "titlemenu__c_type-moon", 872, 1008, 184, 64));
     const black = this.blackout(page, 1);
     let state = "in", settle = FIRST_LAUNCH.settle, pulse = { alpha: 0, up: true };
     this.fadeBlack(black, 0, 0.012, () => { state = "settle"; });
@@ -862,7 +864,7 @@ export class UI {
     // moves (TOUCH.title): the logo smaller and higher, the rows at twice their size under it, a finger's width apart.
     const boxed = (cls) => (this.touch ? page.appendChild(Object.assign(document.createElement("div"), { className: `tbox ${cls}` })) : page);
     const logo = this.titleLogoLayer(boxed("t-logo"), { lumi: true, over: page });
-    boxed("t-copy").append(sprite("TITLE_PARTS_JA", "titlemenu__c_type-moon", 868, 1000, 184, 64));
+    boxed("t-copy").append(sprite("TITLE_PARTS_JA", "titlemenu__c_type-moon", 872, 1008, 184, 64));
     const rowBox = boxed("t-rows");
     const start = (fn) => () => { this.env.titleVideo(false); fn(); };
     // The menu's buttons (group 10, table 0x65cbd8): titlemenu cells 296 x 72, normal from x 24, lit from 336, pressed
@@ -1371,15 +1373,42 @@ export class UI {
     }
     const drawSparkles = () => { if (menuSparkles.owner === owner) menuSparkles.render(); };
     drawSparkles();
+    const stage = document.getElementById?.("stage");
+    const useCanvasSky = !!this.gfx && Array.isArray(this.gfx.menuSkyPics) && !!stage?.classList?.contains("menu-blur");
+    const skyOwner = {};
+    if (useCanvasSky) this.gfx.menuSkyOwner = skyOwner;
+    const clearSky = () => {
+      if (this.gfx?.menuSkyOwner === skyOwner) {
+        this.gfx.menuSkyOwner = null;
+        this.gfx.menuSkyPics = [];
+        this.gfx.menuSkyReady = false;
+      }
+    };
     const f = fade || new MenuBgFade(1, settled ? 1 : 0).set(1);
     if (!fade) f.rate = 0;
     const draw = bg.redraw = () => {
+      const inCanvas = useCanvasSky && bg.isConnected !== false && this.gfx?.menuSkyOwner === skyOwner && !!stage?.classList?.contains("menu-blur");
+      if (inCanvas) {
+        this.gfx.menuSkyPics = [
+          { path: "DISP_PARTS_JA/menuBG01_upscale", full: true, alpha: f.level },
+          ...bands.map(({ band }) => {
+            const [w, h] = dims[band[0]];
+            const at = f.band(band);
+            return { path: `DISP_PARTS_JA/${band[0]}`, x: at.x - w / 2, y: at.y - h / 2, w, h, alpha: at.alpha };
+          }),
+        ];
+      } else if (useCanvasSky && this.gfx?.menuSkyOwner === skyOwner) {
+        clearSky();
+      }
+      const hideDom = inCanvas && !!this.gfx.menuSkyReady;
+      base.style.visibility = hideDom ? "hidden" : "";
       for (const { band, el } of bands) {
         const [w, h] = dims[band[0]];
         const at = f.band(band);
         el.style.left = `${at.x - w / 2}px`;
         el.style.top = `${at.y - h / 2}px`;
         el.style.opacity = String(at.alpha);
+        el.style.visibility = hideDom ? "hidden" : "";
       }
       base.style.opacity = String(f.level);
       // The sparkles' alpha is theirs times 0xb34b70 (0x4bd10's vertex colour), taken here as the level.
@@ -1387,6 +1416,7 @@ export class UI {
     };
     draw();
     this.animate((dt) => {
+      if (bg.isConnected === false) { clearSky(); return; }
       f.step(dt);
       draw();
       if (menuSparkles.owner === owner) sparkles.step(dt);
@@ -1480,6 +1510,8 @@ export class UI {
     this.backFn = () => {
       if (falling) return;
       this.showCaption(null);
+      // TODO #147: native resumes the story clock when the menu starts closing (~35 frames before the text window is whole).
+      this.vm?.resume?.();
       fall(() => this.close());
       setTimeout(() => { if (level > 0 && this.screen === "system" && page.isConnected) this.close(); }, 600);
     };
@@ -1698,7 +1730,7 @@ export class UI {
       setTimeout(() => { if (state === "out" && then && page.isConnected) { const fn = then; then = null; if (fromTitle) bgFade.level = 0; fn(); } }, 1000);   // a hidden tab draws no frames
     };
     // label: the row's name (a slot's number, "Quick save"); auto: the automatic save's own art instead
-    const row = (rec, act, { label = "", auto = false } = {}) => {
+    const row = (rec, act, { label = "", auto = false, onDelete = null } = {}) => {
       const r = document.createElement("button");
       r.className = "slot";
       const cell = Object.assign(document.createElement("div"), { className: `slotbg ${rec ? "used" : "empty"}` });
@@ -1758,6 +1790,17 @@ export class UI {
       } else r.append(Object.assign(document.createElement("div"), { className: "slotempty", textContent: "Empty" }));
       if (auto) r.append(sprite("SAVE_PARTS_JA", "saveauto", 692, 125, 192, 32, 0, 0, "slotauto"));
       else if (label) r.append(Object.assign(document.createElement("div"), { className: "slotlabel", textContent: label }));
+      if (onDelete) {
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "slotdel";
+        del.textContent = "\u00d7";
+        del.setAttribute("aria-label", `Delete ${label || "save slot"}`);
+        del.title = "Delete save slot";
+        del.addEventListener("pointerdown", (e) => e.stopPropagation());
+        del.addEventListener("click", (e) => { e.stopPropagation(); onDelete(); });
+        r.append(del);
+      }
       const take = () => {   // the row takes the cursor back from the column
         showInfo(rec);
         if (listHasCursor) return;
@@ -1780,6 +1823,14 @@ export class UI {
       entries.sort((a, b) => (b.rec.when || 0) - (a.rec.when || 0));
     }
     slotCount = entries.length;
+    const deleteSlot = (slot) => {
+      if (!saves[slot]) return;
+      this.dialog(`Delete ${slotName(slot)}?`, () => {
+        delete saves[slot];
+        try { localStorage.setItem(this.saveKey, JSON.stringify(saves)); } catch (e) { console.warn(e); }
+        this.savesScreen(mode, fromTitle, { ...opts, again: true, slot: mode === "save" ? slot : undefined });
+      }, null, { startNo: true });
+    };
     const load = (rec) => this.dialog(this.message(0, "Load?"), () => {
       // "Loading" held while the record is read (0x50fc0 case 0x12: 0x4abe0(184, 480) and 0x4abd0(1)); case 0x13 goes on as
       // soon as it has finished coming up (0x4ad30 no longer 1, the 16th frame) and closes it (0x4acd0)
@@ -1800,6 +1851,8 @@ export class UI {
     }, null);
     for (const { rec, kind, slot: i } of entries) {
       const act = () => {
+        // N2-138: native 0x52230 ignores confirm on a save row while the 180-frame cooldown is active.
+        if (this.env.saveCooling?.()) return;
         if (mode !== "save") { if (rec) load(rec); return; }
         const write = () => {
           const made = this.env.makeSave();
@@ -1810,7 +1863,7 @@ export class UI {
           // write shows SYSMES 186 instead ("Saving Failed. / Data may be Corrupted.").
           try {
             localStorage.setItem(this.saveKey, JSON.stringify(saves));
-            this.env.savedNow?.();
+            // N2-138: manual saves (0x50fc0) do NOT start the 180-frame cooldown (only quick save, autosave, and boot do).
           } catch (e) {
             console.warn(e);
             this.notify(this.vm.system?.messages?.["186"] || "Saving Failed.^Data may be Corrupted.");
@@ -1823,7 +1876,8 @@ export class UI {
         if (rec) this.dialog(this.message(2, "Overwrite?"), write, null, { startNo: true });
         else write();
       };
-      row(rec, act, kind === "slot" ? { label: slotName(i) } : kind === "quick" ? { label: "Quick save" } : { auto: true });
+      const rowOpts = kind === "slot" ? { label: slotName(i), onDelete: rec ? () => deleteSlot(i) : null } : kind === "quick" ? { label: "Quick save" } : { auto: true };
+      row(rec, act, rowOpts);
     }
     if (!entries.length) {
       const none = document.createElement("div");
@@ -1854,10 +1908,19 @@ export class UI {
       this.screenClose = (next) => closeScreen(next);
       this.columnTook = () => { if (entries.length) listHasCursor = false; };
     }
-    // Page Up / Page Down move four rows (a screenful), Home / End go to the first / last row.
+    // Page Up / Page Down move four rows (a screenful), Home / End go to the first / last row; Delete removes a manual save.
     this.keyFn = (e) => {
+      if (!slotCount) {
+        if (hasColumn && e.key === "ArrowLeft") { toColumn(); return true; }
+        return false;
+      }
       const on = this.sel - columnItems;
-      if (on < 0 || !slotCount) return false;
+      if (on < 0) return false;
+      if (e.key === "Delete" && !e.repeat) {
+        const entry = entries[on];
+        if (entry?.kind === "slot" && entry.rec) { deleteSlot(entry.slot); return true; }
+        return false;
+      }
       const to = e.key === "Home" ? 0 : e.key === "End" ? slotCount - 1 : e.key === "PageUp" ? Math.max(0, on - 4) : e.key === "PageDown" ? Math.min(slotCount - 1, on + 4) : null;
       if (to === null) return false;
       this.move(columnItems + to);
@@ -1867,7 +1930,9 @@ export class UI {
     let start = 0;
     if (mode === "save") start = Math.max(0, opts.slot ?? entries.findIndex((e) => !e.rec));
     flashing = false;
-    this.select(entries.length ? columnItems + start : 0);
+    // N2-134: with an empty list, leave no button lit and keep menuRow untouched (Back returns to Load, not Save).
+    if (entries.length) this.select(columnItems + start);
+    else this.deselect();
     flashing = true;
     showInfo(entries[start]?.rec);
     list.scrollTop = Math.max(0, (start - 1) * 226);   // in view, with the row before it above
@@ -2366,7 +2431,8 @@ export class UI {
     box.addEventListener("wheel", (e) => { e.preventDefault(); e.stopPropagation(); scroll.set(scroll.target + wheelPixels(e, scale())); }, { passive: false });
     // (a touch device draws the screen larger: the bar goes in a box that keeps its height, and a drag counts wherever the page is)
     const barBox = this.touch ? page.appendChild(Object.assign(document.createElement("div"), { className: "conf-bar" })) : page;
-    this.scrollBar(barBox, { frac: () => (scroll.max ? scroll.target / scroll.max : 0), seek: (f) => scroll.set(f * scroll.max) }, () => scroll.max > 0);
+    // N2-149: clicking/dragging the strip jumps ConfigScroll at once; Config's thumb also advances twice a frame (6 frames).
+    this.scrollBar(barBox, { frac: () => (scroll.max ? scroll.target / scroll.max : 0), seek: (f) => scroll.set(f * scroll.max, { now: true }) }, () => scroll.max > 0, { speed: 2 });
     this.touchDrag(box, this.touch ? null : CONFIG.clip, (v) => scroll.set(scroll.target + v), this.touch ? { widgets: null } : {});
     // the widgets in the engine's order once the page is built
     const order = () => { for (const el of [...widgets.children].sort((a, b) => (b.confId ?? 0) - (a.confId ?? 0))) widgets.append(el); };
@@ -2376,7 +2442,7 @@ export class UI {
   // The game's scroll bar beside a list (uifx.js SCROLLBAR / ScrollBarFx), following the list's scroll position while
   // visible() holds; a press on its strip scrolls the list there. list: an element that scrolls, or { frac(), seek(f) }
   // for a position of the screen's own (the backlog's page).
-  scrollBar(page, list, visible = () => true) {
+  scrollBar(page, list, visible = () => true, { speed = 1 } = {}) {
     const src = list.frac ? list : {
       frac: () => {
         const max = list.scrollHeight - list.clientHeight;
@@ -2416,7 +2482,7 @@ export class UI {
       const on = !!visible();
       if (on !== shown) { shown = on; for (const e of [bar, thumb, strip]) e.style.display = on ? "" : "none"; }
       fx.set(frac(), { now: dragging });   // the list's position, however it moved (keys, wheel, a drag)
-      fx.step(dt);
+      fx.step(dt * speed);
       thumb.style.top = `${fx.thumbTop()}px`;
     };
     draw(0);
@@ -2476,7 +2542,8 @@ export class UI {
     // What the engine keeps between pages and openings (static, for the whole run): each page's scroll position
     // (0xaed368), each page's row and each row's column (0x46cdb8, +0x898), and the tabs' row's one tab (0xaed328). The boot's
     // init 0x2b010 leaves System and Sound on row 0, column 0, Controls on the tabs' row, and that row on the System tab.
-    const M = this.confMem ||= { scroll: [0, 0, 0], cur: [{ row: 0, col: 0 }, { row: 0, col: 0 }, { row: -1, col: 0 }], tab: 0 };
+    const M = this.confMem ||= { scroll: [0, 0, 0], cur: [{ row: 0, col: 0 }, { row: 0, col: 0 }, { row: -1, col: 0 }], colOf: [[], [], []], tab: 0 };
+    M.colOf ||= [[], [], []];
     C.remember = () => { M.cur[C.page] = { ...C.cur }; };
     fg.append(sprite("CONF_PARTS_JA", "tab_bg", CONFIG.tabBg[0], CONFIG.tabBg[1], 1416, 72));
     const tabItems = [];
@@ -2508,7 +2575,8 @@ export class UI {
     let stopPage = null;
     const build = () => {
       this.items.length = firstWidget;
-      C.grid = []; C.cols = []; C.colOf = []; C.hold = null;
+      // N2-148: persist each row's column per page across page changes and Config reopenings (native +0x898).
+      C.grid = []; C.cols = []; C.colOf = (M.colOf[C.page] ||= []); C.hold = null;
       C.buttons = tabButtons.slice();
       C.scroll = null;
       pageBox.textContent = "";
@@ -2545,10 +2613,14 @@ export class UI {
     draw();
     const changePage = (d) => {
       if (!d || state !== "open") return;
+      // N2-151: 0x29f00 calls 0xae110(-1, 0), clearing and restarting the tab's caption fade-in from 0.
+      const prevCap = this.captionBox?.key ? this.items.find((it) => it.el === this.captionBox.key) : null;
+      this.captionBox?.hide();
       next = C.next = (((C.page + d) % 3) + 3) % 3;   // 0x29f00 wraps round and turns the tabs over at once
       for (const k of tabItems.slice(0, 3)) this.items[k].el.refresh();
       state = "turn";
       this.sound(1);
+      if (prevCap?.caption) this.showCaption(prevCap);
     };
     // next: what follows the fade instead of the title or the system menu (a choice on the column, 0x4d580 -> 0x5912ec)
     const leave = (next) => {
@@ -2599,6 +2671,11 @@ export class UI {
     addEventListener("pointerup", release);
     this.animate(() => { if (!page.isConnected) removeEventListener("pointerup", release); });
     const itemAt = ({ row, col }) => (row === -1 ? tabItems[col] : C.grid[row]?.[col]);
+    const follow = (el) => {
+      if (C.scroll && el?.placeY !== undefined) {
+        C.scroll.set(configFollow(C.scroll.target, el.placeY, { max: C.scroll.max, voiceKnob: el.voiceKnob }));
+      }
+    };
     const go = (to) => {
       if (to === "column") {
         // the system menu's column takes the cursor (state 7), on its row
@@ -2606,16 +2683,16 @@ export class UI {
         this.move(this.menuRow ?? 0);
         return;
       }
-      if (!to) return;
-      const i = itemAt(to);
-      if (i === undefined) return;
+      // N2-150: a refused direction press still scrolls the page back to the currently focused widget (0x29ee8 -> 0x29930).
+      const i = to ? itemAt(to) : undefined;
+      if (!to || i === undefined) {
+        if (C.cur.row >= 0) follow(this.items[itemAt(C.cur)]?.el);
+        return;
+      }
       if (to.row >= 0) C.colOf[to.row] = to.col;
       this.move(i);
       // a move in the page's rows scrolls it to keep the widget in view (0x29bf0's end)
-      const el = this.items[i].el;
-      if (to.row >= 0 && C.scroll && el.placeY !== undefined) {
-        C.scroll.set(configFollow(C.scroll.target, el.placeY, { max: C.scroll.max, voiceKnob: el.voiceKnob }));
-      }
+      if (to.row >= 0) follow(this.items[i].el);
     };
     const onColumn = () => this.sel >= 0 && this.sel < columnItems;
     // The first stick (the pad's left stick, or Page Up / Page Down held: the PC build's SUP / SDOWN) scrolls the page
@@ -2783,7 +2860,8 @@ export class UI {
     const C = this.conf, M = this.confMem, K = this.keys;
     const L = KEYPAGE, rowsY = L.top + L.head;
     const menuTop = rowsY + ACTIONS.length * L.row + L.gap, fixedRows = Math.max(MENU_KEYS.length, MOUSE.length);
-    const height = menuTop + L.head + fixedRows * L.row + L.foot - CONFIG.clip[1];
+    const saveTop = menuTop + L.head + fixedRows * L.row + L.gap;
+    const height = saveTop + L.head + L.row + L.foot - CONFIG.clip[1];
     const page = this.configScroll(pageBox, Math.max(0, height - CONFIG.clip[3]), M?.scroll[2] ?? 0);
     C.scroll = page.scroll;
     const div = (cls, text, css) => { const d = document.createElement("div"); d.className = cls; if (text !== undefined) d.textContent = text; if (css) d.style.cssText = css; return d; };
@@ -2850,13 +2928,15 @@ export class UI {
       line(label, x2, y, half);
       cap(what, x2 + 360, y);
     });
+    this.buildSaveDataSection(page, saveTop, ACTIONS.length);
     page.order();
   }
 
   // The Controls page on a touch device: what a finger does (touch.js TOUCH_CONTROLS), in the rows of the keyboard's page.
   buildTouchPage(pageBox) {
     const C = this.conf, M = this.confMem, L = KEYPAGE, rowsY = L.top + L.head;
-    const height = rowsY + TOUCH_CONTROLS.length * L.row + L.foot - CONFIG.clip[1];
+    const saveTop = rowsY + TOUCH_CONTROLS.length * L.row + L.gap;
+    const height = saveTop + L.head + L.row + L.foot - CONFIG.clip[1];
     const page = this.configScroll(pageBox, Math.max(0, height - TOUCH.config.height), M?.scroll[2] ?? 0);
     C.scroll = page.scroll;
     const div = (cls, text, css) => { const d = document.createElement("div"); d.className = cls; d.textContent = text; d.style.cssText = css; return d; };
@@ -2866,7 +2946,74 @@ export class UI {
       page.under.append(div("keyrow", label, `left:${L.x}px;top:${y}px;width:${L.w}px;height:${L.row}px;line-height:${L.row}px;`));
       page.over.append(div("keycap", how, `left:${L.x + 520}px;top:${y + (L.row - L.slot[1]) / 2}px;height:${L.slot[1]}px;line-height:${L.slot[1]}px;`));
     });
+    this.buildSaveDataSection(page, saveTop, 0);
     page.order();
+  }
+
+  // Save Data Export & Import controls (TODO #135), shared by desktop Controls and touch Controls pages.
+  buildSaveDataSection(page, top, row) {
+    const L = KEYPAGE, y = top + L.head;
+    const div = (cls, text, css) => { const d = document.createElement("div"); d.className = cls; d.textContent = text; d.style.cssText = css; return d; };
+    page.under.append(div("keyhead", "Save Data", `left:${L.x}px;top:${top}px;width:${L.w}px;height:${L.head}px;line-height:${L.head}px;`));
+    page.under.append(div("keyrow", "Backup & Restore (JSON)", `left:${L.x}px;top:${y}px;width:${L.w}px;height:${L.row}px;line-height:${L.row}px;`));
+    const mkBtn = (label, col, aria, fn) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "savedata-btn";
+      b.textContent = label;
+      b.style.cssText = `left:${L.slotX[col]}px;top:${y + (L.row - L.slot[1]) / 2}px;width:${L.slot[0]}px;height:${L.slot[1]}px;line-height:${L.slot[1] - 2}px;`;
+      b.setAttribute("aria-label", aria);
+      b.setSelected = (on) => b.classList.toggle("sel", on);
+      b.placeY = y;
+      this.confWidget(page.widgets, b, row, col, fn, { sound: 1 });
+    };
+    mkBtn("Export Saves", 0, "Export saves to JSON file", () => {
+      if (!this.env.exportSaves) { this.notify("Save export is not available."); return; }
+      try {
+        this.env.exportSaves();
+        this.notify("Save data exported.");
+      } catch (e) {
+        console.warn(e);
+        this.notify(`Export failed.^${e?.message || "Unknown error."}`);
+      }
+    });
+    mkBtn("Import Saves", 1, "Import saves from JSON file", () => {
+      if (!this.env.importSaves) { this.notify("Save import is not available."); return; }
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = ".json,application/json";
+      input.style.cssText = "position:fixed;left:-9999px;top:-9999px;opacity:0;";
+      const cleanup = () => input.remove();
+      input.addEventListener("cancel", cleanup);
+      input.addEventListener("change", async () => {
+        const file = input.files?.[0];
+        cleanup();
+        if (!file) return;
+        let jsonText = "";
+        try { jsonText = await file.text(); } catch (e) {
+          this.notify(`Could not read file.^${e?.message || "Unknown error."}`);
+          return;
+        }
+        this.dialog("Import save data?^Current saves and settings will be overwritten.", (restoreKeys) => {
+          restoreKeys();
+          Promise.resolve(this.env.importSaves(jsonText)).then((res) => {
+            const ok = typeof res === "boolean" ? res : !!res?.ok;
+            if (ok) {
+              const count = typeof res === "object" && res !== null && res.count !== undefined ? ` (${res.count} entries)` : "";
+              this.notify(`Save data imported${count}.`);
+            } else {
+              const err = typeof res === "object" && res?.error ? res.error : "Invalid save file.";
+              this.notify(`Import failed.^${err}`);
+            }
+          }).catch((e) => {
+            console.warn(e);
+            this.notify(`Import failed.^${e?.message || "Invalid save file."}`);
+          });
+        }, null, { startNo: true });
+      });
+      document.body.append(input);
+      input.click();
+    });
   }
 
   // The sound page's character rows (native 0x29fa0): a row is listed once its voice has played (bit 4 of its global);
@@ -3116,6 +3263,7 @@ export class UI {
       box.onclick = (e) => { e.stopPropagation(); if (fx.state === 2) press(); };
       const DIRS = { ArrowDown: "down", ArrowUp: "up", ArrowLeft: "left", ArrowRight: "right" };
       const onKey = (e) => {
+        if (this.open) return;   // Backlog or another UI screen is open over the choice (#156)
         if (DIRS[e.key]) fx.key(DIRS[e.key], !e.repeat);
         else if (e.key === "Enter" || e.key === " ") press();
         else return;
@@ -3137,11 +3285,13 @@ export class UI {
         rows.forEach((r, i) => {
           const want = fx.letters(i, r.chars.length);
           while (r.shown < want) r.chars[r.shown++].classList.add("on");
-          // the labels are whole from the choice's first frame (native frames: a row's first letter at its full level at once);
-          // the backdrop is what comes in. Once a row is taken they go with the screen.
-          r.row.style.opacity = String(fx.state === 4 ? fx.alpha : 1);
-          r.glow.style.opacity = String(fx.glow(i) / Math.max(fx.alpha, 1e-6));
-          r.glow.classList.toggle("taken", fx.state === 4);
+          const taken = fx.state === 4, chosen = i === fx.cur;
+          // TODO #145: when a choice is taken, untaken row(s) lose their label immediately and only their glow
+          // fades over ~35 frames (fx.alpha at 0.028/frame), while the taken row stays whole until exit (~50 frames).
+          r.row.classList.toggle("untaken", taken && !chosen);
+          r.row.style.opacity = "1";
+          r.glow.style.opacity = String(fx.glow(i));
+          r.glow.classList.toggle("taken", taken);
         });
         // The underline and the streak belong to the selected row; with none selected neither is drawn (0x84e50).
         const sel = rows[fx.cur];
@@ -3188,7 +3338,6 @@ export class UI {
   // caption, shown while the pointer is on it, names its key.
   buildPanel() {
     const E = this.env, vm = this.vm;
-    const story = () => vm.running && !vm.choosing;
     const defs = [
       // The game's first and fifth buttons (0x4e170 results 3 and 7, run by 0x40ed0): see main.js.
       { id: "prevScene", art: 0, label: "Prev Scene", tip: "Return to Previous Scene", fn: () => E.previousScene(), can: () => !!vm.previousScene(false) },
@@ -3202,7 +3351,7 @@ export class UI {
       { id: "quickLoad", art: 6, label: "Q.Load", tip: "Quick Load", fn: () => E.quickLoad(), can: () => E.hasQuickSave() && !vm.replay },
       // Always available (0x4e170 case 7 draws it like the others and plays *0xae0790 only when there is one): N2-79.
       { id: "voice", art: 7, label: "Voice", tip: "Replay Last Voice", fn: () => E.replayVoice() },
-      { id: "log", label: "Log", tip: "Log", fn: () => E.log(), can: story },
+      { id: "log", label: "Log", tip: "Log", fn: () => E.log(), can: () => vm.running },
       { id: "hide", label: "Hide", tip: "Hide Text (any click shows it again)", fn: () => { this.closePanel(); E.hideText(); } },
       { id: "save", label: "Save", tip: "Save", fn: () => E.menu(0), can: () => !vm.replay },
       { id: "load", label: "Load", tip: "Load", fn: () => E.menu(1), can: () => !vm.replay },
@@ -3316,7 +3465,12 @@ export class UI {
   pressPanel(i) {
     const d = this.panel.defs[i];
     this.audio.start();
-    if (!d.can || d.can()) { this.sound(1); this.panel.btns[i].st?.pressFor(10); d.fn(); } else this.sound(2);
+    if (!d.can || d.can()) {
+      this.sound(1);
+      // N2-160: native 0xae040 refuses the 10-frame pressed state when switching Auto (0xd1) off.
+      if (!(d.id === "auto" && d.on?.())) this.panel.btns[i].st?.pressFor(10);
+      d.fn();
+    } else this.sound(2);
     if (this.panelOpen) this.renderPanel();
   }
 
@@ -3334,7 +3488,9 @@ export class UI {
     p.defs.forEach((d, i) => {
       const b = p.btns[i];
       const enabled = !d.can || d.can();
-      const row = !enabled ? 0 : b.st?.state === 4 || (d.on && d.on()) ? 3 : p.sel === i ? 2 : 1;
+      // N2-163: Auto on and under the cursor draws the lit cell (row 2), not the on cell (row 3).
+      const autoLit = d.id === "auto" && d.on?.() && p.sel === i;
+      const row = !enabled ? 0 : b.st?.state === 4 ? 3 : autoLit ? 2 : (d.on && d.on()) ? 3 : p.sel === i ? 2 : 1;
       if (b.row === row) return;
       b.row = row;
       b.className = `qbtn r${row}${p.art ? " art" : ""}`;
@@ -3352,7 +3508,7 @@ export class UI {
     this.panelAt = now;
     this.panel.defs.forEach((d, i) => {
       const b = this.panel.btns[i];
-      b.st.step(dt, i === this.panel.sel && (!d.can || d.can()));
+      b.st.step(dt, i === this.panel.sel && (!d.can || d.can()), !!(d.on && d.on()));
       b.lit.style.opacity = String(this.panel.art ? b.st.flash : 0);
     });
     if (!this.env.canPanel()) this.closePanel();

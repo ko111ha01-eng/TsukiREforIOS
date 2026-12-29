@@ -2,10 +2,10 @@ name: iOS
 
 # The iPhone app (web-dev/ios). There is no Mac behind this repository: these runs are the only build and test
 # environment, so every job prints what it finds and uploads its logs, screenshots and result bundles even when a
-# step fails. A push to `ios` ends with the unsigned IPA and the asset packs on the release `ios-latest`.
+# step fails. A push to `main` or `ios` ends with the unsigned IPA and the asset packs on the release `ios-latest`.
 on:
   push:
-    branches: [ios]
+    branches: [main, ios]
   workflow_dispatch:
 
 permissions:
@@ -40,7 +40,7 @@ jobs:
   packs:
     name: Asset packs and probe clips (Linux)
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 90
     permissions:
       contents: write   # the release that holds the packs
     steps:
@@ -61,10 +61,22 @@ jobs:
           name: probe-media
           path: web-dev/ios/build/probe-media
           retention-days: 30
+      - name: Cache transcoded H.264 movies
+        uses: actions/cache@v4
+        with:
+          path: web-dev/ios/build/movie-h264
+          key: movie-h264-v2-${{ hashFiles('web/assets/movie/*.mp4', 'web-dev/tools/transcode_movies.py') }}
+          restore-keys: |
+            movie-h264-v2-
+      - name: Transcode AV1 movies to H.264
+        run: |
+          python3 web-dev/tools/transcode_movies.py --preset fast --out web-dev/ios/build/movie-h264 --verify
+          ls -lh web-dev/ios/build/movie-h264 | head -50
+          df -h / | tail -1
       - name: Build the asset packs
         run: |
-          python3 web-dev/tools/build_ios_packs.py
-          ls -l web-dev/ios/build/packs | head -50
+          python3 web-dev/tools/build_ios_packs.py --movie-h264 web-dev/ios/build/movie-h264
+          ls -l web-dev/ios/build/packs | head -60
           df -h / | tail -1
       - name: Upload the index
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -106,6 +118,12 @@ jobs:
             xcode: '26.6'
             ios: '26'
             scenario: download
+          - name: iPad Air (iOS 26 simulator)
+            runner: macos-26
+            xcode: '26.6'
+            ios: '26'
+            scenario: checkout
+            device: ipad
           # The oldest iOS 18 a runner has (18.6; none has 18.0), which is the app's deployment target's family.
           - name: iOS 18 simulator
             runner: macos-15
@@ -128,10 +146,11 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode }}.app/Contents/Developer
       SIM_OS: ${{ matrix.ios }}
+      SIM_DEVICE: ${{ matrix.device || 'iphone' }}
       HOMEBREW_NO_AUTO_UPDATE: '1'
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
       ASSET_URL: https://github.com/${{ github.repository }}/releases/download/ios-latest/
-      ARTIFACT: ci-ios${{ matrix.ios }}-${{ matrix.scenario }}
+      ARTIFACT: ci-ios${{ matrix.ios }}-${{ matrix.scenario }}${{ matrix.device && format('-{0}', matrix.device) || '' }}
     steps:
       - name: Check out
         if: matrix.scenario == 'checkout'
@@ -249,16 +268,24 @@ jobs:
           path: web-dev/ios/build/ci
           if-no-files-found: warn
           retention-days: 30
-      # A scene that opens with a movie (01_00_ARC01_1, command 54). A simulator has no AV1 decoder: the game must go on.
-      - name: The game again, at a scene that starts with a movie
+      # A scene that opens with a movie (01_00_ARC01_1, command 54). In checkout, the simulator has no AV1 decoder so the game must go on.
+      - name: The game again, at a scene that starts with a movie (checkout)
         if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.scenario == 'checkout' }}
         timeout-minutes: 8
         env:
           QUIET: '1'
           SHOTS: '0'
         run: web-dev/ios/ci/sim.sh run movie 85 "" -TsukiAssetsDir "$GITHUB_WORKSPACE/web/assets" -TsukiAutopilot 1 -TsukiSnapshotEvery 6 -TsukiStartQuery script=01_00_ARC01_1 -TsukiQuitAfter 75
+      # In download, the app fetched the H.264 movie variant so phasetitle_01_00.mp4 must actually play from movie-h264/.
+      - name: The game again, at a scene that starts with a movie (downloaded H.264)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.scenario == 'download' }}
+        timeout-minutes: 8
+        env:
+          QUIET: '1'
+          SHOTS: '0'
+        run: web-dev/ios/ci/sim.sh run movie 85 "" -TsukiAutopilot 1 -TsukiSnapshotEvery 6 -TsukiStartQuery script=01_00_ARC01_1 -TsukiQuitAfter 75
       - name: Upload what the movie scene left
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.scenario == 'checkout' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.ARTIFACT }}-movie

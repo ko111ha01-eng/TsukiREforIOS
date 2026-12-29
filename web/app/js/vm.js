@@ -50,8 +50,8 @@ const clampAlpha = (v) => Math.min(255, Math.max(0, v));
 // (each handler returns through 0x7fef0), so a change staged before one shows at once and a FADS after it fades
 // between two equal pictures (28 places, e.g. 04_01_CIEL04_1 ops 1126-1131).
 export const WAITS = new Set(["MSG", "MSAD", "WTTM", "VCWT", "STCF", "SELA", "SELS", "SELD", "TOMW", "CLO2", "CLO3", "CLO4", "CLO5"]);
-// The commands that end the interpreter's frame (0x77790 returns through 0x7fef0): the waits, and a FADS (0x80254-0x80274).
-const FRAME_ENDS = new Set([...WAITS, "FADS"]);
+// The commands that end the interpreter's frame (0x77790 returns through 0x7fef0): the waits, FADS (0x80254-0x80274), JUMP, and NOP_.
+const FRAME_ENDS = new Set([...WAITS, "FADS", "JUMP", "NOP_"]);
 // The speed a frame of skipping runs at (0x40ed0: the toggle's table 0x34e054, and the fast-forward key held all the way, its trigger value 255 x 4 / 15 capped at 64;
 // a native run with ZR held passes a 60 s WTTM in about a second). It adds that many frames to a delayed sound's countdown each frame (0x4a5b0 -> 0x9b7f0 -> 0x65e50),
 // and a WTTM loses that many (0x81b30).
@@ -155,10 +155,12 @@ export const markSaved = (vars) => ({ ...vars, F1118: 1 });
 const FRAME_MS = 1000 / 60;
 
 export class VM {
-  constructor({ gfx, audio, text, onChoice, onConfirm, onChoiceCancel, onSkipEnd, onWait, playMovie, toast, onAskSave, onSceneSkip, onLock, onCountdown, popup }) {
+  constructor({ gfx, audio, text, onChoice, onConfirm, onChoiceCancel, onSkipEnd, onWait, playMovie, toast, onAskSave, onSceneSkip, onLock, onCountdown, popup, onBeforeTransition }) {
     this.gfx = gfx; this.audio = audio; this.text = text; this.onChoice = onChoice; this.onConfirm = onConfirm; this.onWait = onWait; this.playMovie = playMovie; this.toast = toast;
     this.onChoiceCancel = onChoiceCancel; this.onSkipEnd = onSkipEnd;
     this.onAskSave = onAskSave; this.onSceneSkip = onSceneSkip; this.onLock = onLock; this.onCountdown = onCountdown; this.popup = popup;
+    this.onBeforeTransition = onBeforeTransition || null;   // called before FADS captures its old picture (TODO #160)
+    this.swayCycles = new Map();   // layer id -> { effect, at } kept until SSW2, stop, or sway end (0x5baf0, 0x63680; TODO #142)
     this.savePoint = null;    // the checkpoint saves resume at (native 0x527f0 -> 0xf17ff0): ATSV and a message, each on a page's first line only (N2-1)
     this.pageCheckpoint = false;   // the page's first line has come: its first wait becomes the checkpoint
     this.passedHere = false;       // the newest record is of a line that went on without a click, and no later MSG has started
@@ -586,6 +588,7 @@ export class VM {
     this.gfx.split = null;
     for (const h of this.hazes) Object.assign(h, newHaze());   // a new story or a load resets them (0x57450)
     this.ghosts.clear();                                        // and every layer number's state
+    this.swayCycles.clear();
   }
 
   // ---- waits ---------------------------------------------------------------------------------------------------
@@ -659,8 +662,15 @@ export class VM {
     for (const l of this.pending.values()) if (l.promise) waits.push(l.promise);
     await this.waitImages(waits);
     const onScreen = new Map(this.layers);
+    const now = this.now();
     for (const id of this.removed) {
-      if (id === -1) this.layers.clear(); else this.layers.delete(id);
+      if (id === -1) {
+        for (const [k, old] of onScreen) this.saveSwayCycle(k, old, now);
+        this.layers.clear();
+      } else {
+        this.saveSwayCycle(id, onScreen.get(id), now);
+        this.layers.delete(id);
+      }
     }
     this.removed.clear();
     // A layer's picture is created (and its colour preset, brightness and contrast baked into it) only when the commit
@@ -668,7 +678,8 @@ export class VM {
     // a picture already there, or a re-STCH of the same picture with other values, leave it as baked (N2-15).
     for (const [id, l] of this.pending) {
       const old = onScreen.get(id);
-      l.baked = old && samePicture(old, l) ? (old.baked || bakeOf(old, this.now())) : bakeOf(l, this.now());
+      if (old && old.effects?.oscillation?.kind === "sway" && l.effects?.oscillation?.kind !== "sway") this.saveSwayCycle(id, old, now);
+      l.baked = old && samePicture(old, l) ? (old.baked || bakeOf(old, now)) : bakeOf(l, now);
       this.layers.set(id, l);
     }
     this.pending.clear();
@@ -684,11 +695,18 @@ export class VM {
     this.commitHazes();
     // 0x5d3a0 ends by putting every layer's zoom at its STZ4 target with no tween (0x31f30(layer, target, target, 0
     // frames)): a zoom still on its way is there at once.
-    const now = this.now();
     for (const l of this.layers.values()) {
       if (!l.zx.done(now)) l.zx = new Value(l.zx.b);
       if (!l.zy.done(now)) l.zy = new Value(l.zy.b);
     }
+  }
+
+  // Keep a layer number's active sway cycle in its record until SSW2, a stop, or the sway's own end clears it (TODO #142).
+  saveSwayCycle(id, l, now) {
+    const osc = l?.effects?.oscillation;
+    if (osc?.kind !== "sway") return;
+    if (osc.duration < 0 || now < osc.start + osc.delay + osc.duration) this.swayCycles.set(id, { effect: osc, at: now });
+    else this.swayCycles.delete(id);
   }
 
   // The screen stays as it was last drawn while the pictures load (gfx.hold, native 0xa4560 / 0xa46f0): the ops run
@@ -699,6 +717,9 @@ export class VM {
   // rule (02_00_ARC02_1D) is a crossfade. The scripts use only types 0, 1 and 2; 0x12, 0x14 and 0x44-0x46 have
   // effects of their own that nothing calls.
   async fade(type, ms, rule, closeArg) {
+    if (!this.fast && !!ms && type !== 1 && this.onBeforeTransition) {
+      try { this.onBeforeTransition(this.now()); } catch (e) { console.error(e); }
+    }
     this.gfx.hold?.(true);
     let timed = false;
     try {
@@ -929,6 +950,8 @@ export class VM {
       this.flow.jump(from, this.flowChart.jumpEntryFlags[id] ?? -1, { getVar: (v) => this.getVar(v), lastChoice: this.lastChoice });
     }
     await this.enter(i, label);
+    await this.settle();
+    await this.frame();
   }
   op_GOTS(v, ...labels) {
     const n = this.getVar(v);
@@ -1386,7 +1409,13 @@ export class VM {
     // a blank MSG still takes its own row: it sets the (empty) text on the line's object at row F823, the earlier lines dim, and the
     // MSAD after it goes on that row (0x6e0d0, 0x6e950; native frame, N2-114)
     else this.text.add("", { glue: glue && !inline, k: keep });
-    if (noWait) { if (!inline) this.ringGate = true; return; }
+    if (noWait) {
+      if (!inline) {
+        this.ringGate = true;
+        if (start) { start.logTo = this.text.logged; this.pushTrail(start); this.passedHere = true; }
+      }
+      return;
+    }
     if (goOn) {
       // The line's record all the same (every MSG makes one, 0x5a910 in 0x6e0d0), for a rewind and Quick Jump: a rewind onto it types the
       // line again and waits for a click there (native run: from the next page a rewind lands on an @e first line, with the wait mark).
@@ -1957,6 +1986,12 @@ export class VM {
       const e = makeEffect(kind, args.map(num), now);
       // each layer's quake draws its own random numbers (0x3c970 calls the random function per layer record)
       if (kind === "quake") e.seed = (e.seed + Math.imul(l.id + 1, 0x9e3779b1)) | 0;
+      // SSW2 clears the layer number's saved sway cycle (0x63520, TODO #142).
+      if (kind === "sway") {
+        this.swayCycles.delete(l.id);
+        // Started under fast forward, defer by one step so the command's own frame shows no offset early (TODO #150).
+        if (this.speeding) e.start += SKIP_STEP * FRAME_MS;
+      }
       // In a run that draws nothing a finite effect is already over (and still replaces what was in its slot). Fast forward plays it,
       // 33 frames a frame (0x3c970; native frames: a 2 s quake moves the picture for the two frames it lasts).
       if (this.fast && e.duration >= 0) delete l.effects[slot];
@@ -1967,6 +2002,10 @@ export class VM {
     this.ringLayer();
     const layers = Number(id) < 0 ? [...this.allLayers().values()] : [this.layerFor(Number(id))].filter(Boolean);
     for (const l of layers) delete l.effects[slot];
+    if (slot === "oscillation") {
+      if (Number(id) < 0) this.swayCycles.clear();
+      else this.swayCycles.delete(Number(id));
+    }
   }
   // SHOK(x, y, ms, count, delay): the delay's pending slot keeps a running shake going (effects.js, 0x2ee70 / 0x2ef30).
   // Fast forward plays it at 33 frames a frame (0x2ef30 gets the step): a 6 s shake is seen for eleven frames (native frames, item 110).
@@ -1985,7 +2024,8 @@ export class VM {
   // SQK2), so the dispatch passes it over (0x77814).
   op_STQK() { }
   op_MSQK(...args) { if (!this.fast) this.gfx.textShake = makeEffect("text", args.map(num), this.now()); }
-  op_NOP_() { }
+  // NOP_ ends the interpreter's frame (0x7fef0, TODO #151), committing any waiting layer changes.
+  async op_NOP_() { await this.settle(); return this.frame(); }
   // FADE(kind, ms, ...): screen colour modes (0x5f420). The scripts use 40 (an RGB split: level, preset) and 41 (off).
   op_FADE(kind, a, b) {
     // the split counts the display's frames, fast forward or not (0x2f910 has no step): frameNow
@@ -2251,8 +2291,20 @@ export class VM {
   // there, such as the unread line the run stops at, must hold that and not the silence (found with item 58).
   soundState() { return this.recorded ? structuredClone(this.recorded) : this.audio.snapshot?.(); }
 
+  pushTrail(s) {
+    this.trail.push(s);
+    while (this.trail.length && this.ring - (this.trail[0].ring ?? 0) >= RING) this.trail.shift();
+  }
+
   // ---- rewinding: a point is kept at each wait for the player and at each choice ----------------------------
   remember(choice = false) {
+    // An MSAD after a first-line @n keeps the MSG's startPoint record as its rewind/jump target (0x146e644, TODO #138).
+    if (!choice && this.ringGate && this.startPoint?.msgStart && this.savePoint === this.startPoint) {
+      this.startPoint.logTo = this.text.logged;
+      this.passedHere = false;
+      if (this.trail.at(-1) !== this.startPoint) this.pushTrail(this.startPoint);
+      return;
+    }
     this.passedHere = false;
     const s = this.snapshot();
     s.waiting = !choice;
@@ -2264,8 +2316,7 @@ export class VM {
       s.delayed = this.msgSound.delayed;
       this.msgSound = null;
     }
-    this.trail.push(s);
-    while (this.trail.length && this.ring - (this.trail[0].ring ?? 0) >= RING) this.trail.shift();
+    this.pushTrail(s);
   }
 
   // The record a MSG makes as it starts (0x5a910 in 0x6e0d0), before anything of the message has happened: restoring it runs the message
@@ -2294,7 +2345,7 @@ export class VM {
     const here = this.waitResolve || this.choosing || this.passedHere ? 1 : 0;   // the record the player is at
     for (let i = 0; i < this.trail.length - here; i++) {
       const t = this.trail[i];
-      if (choice ? t.choice && t.logged === seq - 1 : (t.logged ?? -1) >= seq) return i;
+      if (choice ? t.choice && t.logged === seq - 1 : (t.logTo ?? t.logged ?? -1) >= seq) return i;
     }
     return -1;
   }
@@ -2312,12 +2363,14 @@ export class VM {
 
   // The point a rewind lands on, before the one the player is at (0x814c0, listing 0x816e0-0x8173c): the last record that is a message
   // (type 0, so not a choice: 0x3001, N2-4) on a page's first line (its saved F823 below 2, N2-3).
+  // On the game's first line with no earlier record, fall through to the oldest first-line record (0x814c0, TODO #144).
   rewindTarget(toChoice) {
     const here = this.waitResolve || this.choosing || this.passedHere ? 1 : 0;   // the record the player is at
+    const isTarget = (t) => toChoice ? t.choice : !t.choice && (t.vars?.F823 || 0) < 2 && !(t.passed && t.locked);   // a record a task held back is passed over (+0x35c0, 0x816e4)
     for (let i = this.trail.length - here - 1; i >= 0; i--) {
-      const t = this.trail[i];
-      if (toChoice ? t.choice : !t.choice && (t.vars?.F823 || 0) < 2 && !(t.passed && t.locked)) return i;   // a record a task held back is passed over (+0x35c0, 0x816e4)
+      if (isTarget(this.trail[i])) return i;
     }
+    if (!toChoice && this.trail.length && isTarget(this.trail[0])) return 0;
     return -1;
   }
 
@@ -2353,15 +2406,16 @@ export class VM {
     }
     this.ringDirty = false;
     this.ringGate = false;
-    // a sway running on a layer goes on from its cycle (0x5baf0 puts back the command's numbers, not the record's cycle)
-    const swaying = new Map([...this.allLayers()].map(([id, l]) => [id, l.effects.oscillation]));
+    // a sway running on a layer goes on from its cycle (0x5baf0 puts back the command's numbers, not the record's cycle);
+    // keep it on the layer number's record until SSW2, a stop, or the sway's own end clears it (0x63680, TODO #142).
+    const now = this.now();
+    for (const [id, l] of this.allLayers()) this.saveSwayCycle(id, l, now);
     this.layers.clear();
     this.pending.clear();
     this.removed.clear();
     this.staged = false;
     this.gfx.fade = null;
     this.motionStarts = structuredClone(s.motionStarts || {});
-    const now = this.now();
     this.gfx.shake = null;   // a restore ends any shake (0x5baf0 at 0x5cb34: 0x2ea70(-1), the record's shake type being 0)
     this.gfx.textShake = rebaseEffect(s.textShake, 0, now);
     // 0x5baf0 restarts the split (0x2e430(4): counters and the first lap's wobble from the start; alpha 1 when the level is not 0,
@@ -2382,6 +2436,7 @@ export class VM {
     this.text.pageParts = (s.page || []).slice();
     if (s.win && this.text.setState) this.text.setState(s.win); else this.text.setOpen(true, true);
     this.wholePage = readSpeed ? !!this.wholeRead : !!s.win?.whole;   // a rewind takes "Display whole text" from the read setting (0x5cf1c)
+    this.text.setWhole?.(this.wholePage);
     this.page = s.pageId || 0;
     this.keepMusic = !!s.keepMusic;
     this.lastChoice = s.lastChoice ?? -1;
@@ -2409,7 +2464,8 @@ export class VM {
       for (const k of [...PLACEMENT, ...COLOUR]) if (d[k] !== undefined) l[k] = structuredClone(d[k]);
       l.motion = Motion.restore(d.motion, this.motions, now);
       l.effects = Object.fromEntries(Object.entries(d.effects || {}).map(([k, e]) => [k, rebaseEffect(e, 0, now)]));
-      carrySway(l.effects.oscillation, swaying.get(d.id), now);
+      const savedCycle = this.swayCycles.get(d.id);
+      if (savedCycle) carrySway(l.effects.oscillation, savedCycle.effect, now, savedCycle.at);
       if (d.image) this.setImage(l, d.image);
       if (l.rule) this.gfx.load(l.rule.name).catch(() => {});
       return l;
@@ -2455,10 +2511,17 @@ export class VM {
       // saved while waiting for a click: wait for it again before going on. The message's line is typed over first (N2-84, N2-77).
       if (retype) await this.typeAgain(readSpeed || this.zRead(this.zCurrent), gen);
       if (gen !== this.generation) return;
-      // The record of a line that went on without a click (passed): its message run again (a load, Quick Jump) goes on as it did; the
-      // rewind (the only restore at the read speed) waits there for a click.
-      if (s.passed && !readSpeed) this.voiceThenOn().then(() => { if (gen === this.generation) { this.typeResolve = null; this.loop(gen); } });
-      else this.afterWait().then(() => { if (gen === this.generation) this.loop(gen); });
+      // The record of a line that went on without a click (passed): its message run again (a load, Quick Jump) goes on as it did (TODO #141);
+      // the rewind (the only restore at the read speed) waits there for a click.
+      if (s.passed && !readSpeed) {
+        if (rewind) { this.pushTrail({ ...point }); this.passedHere = true; }
+        this.voiceThenOn().then(() => {
+          if (gen !== this.generation) return;
+          this.typeResolve = null;
+          if (this.pageEnd) this.text.pagePending = true;
+          this.loop(gen);
+        });
+      } else this.afterWait().then(() => { if (gen === this.generation) this.loop(gen); });
     } else this.loop(gen);
   }
 

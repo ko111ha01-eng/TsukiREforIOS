@@ -96,11 +96,12 @@ function settleSway(e, now) {
   }
 }
 // A restore leaves the live record's cycle as it is (0x5baf0 writes the command's numbers only): the sway put back
-// on a layer goes on from the cycle the layer's sway was in, if it had one running.
-export function carrySway(to, from, now) {
+// on a layer goes on from the cycle the layer's sway was in, if it had one running. `fromAt` is the time the saved
+// cycle stopped advancing (now when carried straight from a live sway; earlier when kept across a restore with none).
+export function carrySway(to, from, now, fromAt = now) {
   if (to?.kind !== "sway" || from?.kind !== "sway" || !SWAY.has(from)) return;
-  if (from.duration >= 0 && now >= from.start + from.delay + from.duration) return;
-  const s = SWAY.get(from), d = swayFrame(to, now) - swayFrame(from, now);
+  if (from.duration >= 0 && fromAt >= from.start + from.delay + from.duration) return;
+  const s = SWAY.get(from), d = swayFrame(to, now) - swayFrame(from, fromAt);
   SWAY.set(to, { base: s.base + d, axes: s.axes.map((a) => a && { ...a, at: a.at + d }) });
 }
 // For tests and tools: an axis' cycle as it stands (null before the first draw).

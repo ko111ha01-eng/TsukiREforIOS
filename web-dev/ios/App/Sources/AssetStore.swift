@@ -14,6 +14,7 @@ enum AssetStore {
         var fileCount: Int
         var source: String
         var completedAt: Date?
+        var movieCodec: String?
     }
 
     static let supportDir: URL = {
@@ -88,6 +89,7 @@ enum AssetStore {
     static func summary() -> String {
         if isOverridden { return "assets from \(assetsDir.path) (launch argument), ready=\(isReady)" }
         guard let s = loadState() else { return "no assets installed" }
-        return "assets index \(s.indexID.prefix(12)), parts done \(s.doneParts.count), complete=\(s.complete), files \(s.fileCount), bytes \(s.totalBytes), excluded from backup=\(isExcludedFromBackup(assetsDir))"
+        let codec = s.movieCodec ?? "av1"
+        return "assets index \(s.indexID.prefix(12)), parts done \(s.doneParts.count), complete=\(s.complete), files \(s.fileCount), bytes \(s.totalBytes), movieCodec \(codec), excluded from backup=\(isExcludedFromBackup(assetsDir))"
     }
 }

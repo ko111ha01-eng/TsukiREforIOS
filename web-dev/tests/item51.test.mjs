@@ -195,8 +195,11 @@ test("Item 51, N2-80: a choice's rows type at the read speed, two steps on the f
   const first = [];
   for (let f = 0; f < 20; f++) { fx.step(1, [28]); const n = fx.letters(0, 28); for (let k = 0; k < n; k++) first[k] ??= f; }
   assert.deepEqual([first[0], first[1], first[3], first[4]], [0, 2, 9, 13]);
-  // the labels are whole from the first frame: only a taken choice fades them
-  assert.match(source("js/ui.js"), /r\.row\.style\.opacity = String\(fx\.state === 4 \? fx\.alpha : 1\)/);
+  // the labels are whole from the first frame; when taken, untaken rows hide their label immediately and only glow fades (#145)
+  const uiSrc = source("js/ui.js");
+  assert.match(uiSrc, /r\.row\.classList\.toggle\("untaken", taken && !chosen\)/);
+  assert.match(uiSrc, /r\.row\.style\.opacity = "1"/);
+  assert.match(uiSrc, /r\.glow\.style\.opacity = String\(fx\.glow\(i\)\)/);
 });
 
 test("Item 51, N2-83: the instant run's end dims every line above the one it stops at, the line that was last on screen too", () => {

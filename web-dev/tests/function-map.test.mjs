@@ -1349,7 +1349,11 @@ test("M4: a voice Test plays at row x the voice switch on interface handle 4; la
   assert.ok(t.stopped, "the previous Test stopped (handle 4)");
   audio.setVoiceSwitch(true);
   for (let i = 0; i < 4; i++) await audio.playSys(1);   // the interface sounds go round handles 4-7
-  assert.ok(t2.stopped, "the one landing on handle 4 cut the Test voice");
+  assert.equal(t2.stopped, false, "dedicated Voice Test slot is not cut by interface sounds (N2-129)");
+  const sys0 = audio.sys[0];
+  audio.stopTests();
+  assert.equal(sys0?.stopped ?? false, false, "stopTests() does not cut playing interface sounds (N2-129)");
+  assert.ok(t2.stopped, "stopTests() stops the Voice Test slot");
   // a story voice playing, then a config change: it takes the Test row's volume
   await audio.playVoice("A00_1");
   const story = started.at(-1);
@@ -1393,11 +1397,11 @@ test("M20: a config page's scroll moves as the bar's thumb does; keys keep the w
   s.jump(0);
   s.set(100);
   assert.equal(s.shown(), 0);
-  s.step(6);
-  assert.equal(s.shown(), 75, "half way in time, 1 - (1 - 0.5)^2 of the way");
+  s.step(3);
+  assert.equal(s.shown(), 75, "half way in time (3 of 6 frames, N2-149), 1 - (1 - 0.5)^2 of the way");
   s.set(0);   // a new position starts from where the page is shown
   assert.equal(s.shown(), 75);
-  s.step(12);
+  s.step(6);
   assert.equal(s.shown(), 0);
   s.set(-30.7);
   assert.equal(s.target, 0);
@@ -2106,7 +2110,7 @@ test("G9: the title's music plays on in the gallery; the Music Player cuts it an
   assert.equal(vm.audio.bgmState.n, 2, "still playing");
   ui.frames(31);
   ui.key("ArrowDown"); ui.key("Enter");   // Music Player
-  ui.frames(31);
+  ui.frames(31 + 31);   // 31f switch out + 31f Music secFx fade-in gate (N2-193)
   assert.equal(vm.audio.bgmState, null, "cut as the Music Player opens");
   ui.key("Enter");   // play row 0
   await new Promise((r) => setTimeout(r, 0));
@@ -2195,7 +2199,7 @@ test("G11: a section goes out before the next comes in; thumbnails cascade in; t
   const content = find((e) => e.cls.has("gl-content"))[0];
   ui.frames(15);
   const thumb = find((e) => e.cls.has("gl-thumb"))[1];   // column 1: 0.02 s late
-  near(Number(thumb.style.opacity), EASE.quad.in((0.25 - 0.02) / 0.5));
+  near(Number(thumb.style.opacity), EASE.quad.in((0.25 + 1 / 60 - 0.02) / 0.5));
   ui.frames(16);
   ui.key("ArrowDown"); ui.key("Enter");
   ui.frames(15);
@@ -2438,6 +2442,7 @@ test("G14: the gallery's help band: the column's kind 10, a section's own, hidde
   ui.frames(31);
   assert.deepEqual(ui.helpScreens, [10]);
   ui.key("Enter");        // a sub-grid: still 10
+  ui.frames(31);          // wait for sub-grid cascade/fade input gate (N2-185)
   ui.key("Enter");        // the viewer: the band goes
   ui.frames(31);
   near(Number(band.style.opacity), 0);
@@ -2445,7 +2450,9 @@ test("G14: the gallery's help band: the column's kind 10, a section's own, hidde
   ui.frames(31);
   near(Number(band.style.opacity), 1);
   // the Music Player: its list asks for 0 (with Scroll), its panel for 10
-  ui.key("Escape"); ui.key("Escape");   // to the sub-grid's entries, then the column
+  ui.key("Escape");   // back to main grid entries (rebuilt with gridFx/cascade, N2-185)
+  ui.frames(31);
+  ui.key("Escape");   // to the column
   ui.key("ArrowDown"); ui.key("Enter");
   ui.frames(31 + 31);
   assert.equal(ui.helpScreens.at(-1), 0);
@@ -2912,6 +2919,10 @@ test("F7: Decide acts on the part at the selection when it is no node: the game'
   assert.equal(pg.ui.sounds.at(-1), 1);
   assert.equal(pg.ui.dialogs.length, 1);
   pg.ui.yes();
+  assert.deepEqual(pg.jumps, [], "rewind waits for 31f chart fade + 30f menuBg fade (N2-54)");
+  pg.ui.frames(60);
+  assert.deepEqual(pg.jumps, [], "still fading menuBg on frame 60 (N2-54)");
+  pg.ui.frames(1);
   assert.deepEqual(pg.jumps, [[1, 1]]);
   // a move from there goes on from row 0 as usual
   pg = await fcOpen(fcChart(), flow);

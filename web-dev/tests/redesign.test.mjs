@@ -192,8 +192,11 @@ test("129, 133: the quick bar is the game's panel with seven more buttons, each 
     press("quickLoad");                                          // no quick save yet
     assert.deepEqual(calls, []);
     vm.choosing = {};
-    press("log"); press("skip");
-    assert.deepEqual(calls, [], "not at a choice");
+    press("skip");
+    assert.deepEqual(calls, [], "skip not allowed at a choice");
+    press("log");
+    assert.deepEqual(calls, [["log"]], "backlog is allowed at a choice (#156)");
+    calls.length = 0;
     // a button's caption names its key
     assert.equal(ui.panelTip(defs.find((d) => d.id === "auto")), "Auto Mode: ON / OFF  [A]");
     assert.equal(ui.panelTip(defs.find((d) => d.id === "save")), "Save");

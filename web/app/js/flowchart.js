@@ -91,7 +91,7 @@ export async function openFlowchart(ui, vm, jump, keep = null, opts = {}) {
   if (opts.gallery) { page.style.background = "#000"; ui.menuBackground(page, { settled: true, fade: menuBg }); }
   else if (fromTitle) page.append(sprite("DISP_PARTS_JA", "bg_backlog", 0, 0, 1920, 1080));
   else if (ui.menuBg) ui.menuBackground(page, { fade: ui.menuBg });   // the system menu's background stays up under it (0x4d8c0 state 0xf)
-  page.append(sprite(PACK, "flow_bg", 0, 0, 1920, 1080));
+  page.append(sprite(PACK, "flow_bg", 0, 0, 1920, 1022));
 
   vm.flow.infer();
   const layout = layoutChart(chart, vm.flow, { game });
@@ -133,12 +133,14 @@ export async function openFlowchart(ui, vm, jump, keep = null, opts = {}) {
   panel.setAttribute("aria-live", "polite");
   // flow_infobase (0x468eb8) and "This scene" (flow_info, 0x468ee0 at (1672, 120)): both always shown with the panel
   // (z 500 / 300: "This scene" is in front of the pictures, z 400 / 350)
+  const infoBase = sprite(PACK, "flow_infobase", ...chart.layout.previewPanel);
   const thisScene = sprite(PACK, "flow_info", 1672, 120, 144, 32);
   thisScene.style.zIndex = "2";
-  panel.append(sprite(PACK, "flow_infobase", ...chart.layout.previewPanel), thisScene);
+  panel.append(infoBase, thisScene);
   page.append(panel);
 
   const at = { row: 0, col: 0 };
+  const requested = keep?.flag ?? (game ? vm.flow.current : opts.select ?? -1);
   let press = null, dragged = false;
   const nodes = layout.nodes;
   const index = new Map(nodes.map((n, i) => [`${n.row}:${n.col}`, i]));
@@ -176,9 +178,11 @@ export async function openFlowchart(ui, vm, jump, keep = null, opts = {}) {
     image.alt = ""; image.decoding = "async"; image.style.zIndex = "1";
     image.src = `/assets/img/${encodeURIComponent(p.previewName)}.avif`;
     const title = place(element("div", "fc-preview-title", p.title.replace(/\^/g, "\n")), 1392, 404, 400, 48);
+    title.style.color = "rgb(64, 63, 132)";   // native 0x16e00 (N2-169)
     fitTitle(title, p.title);
     const note = place(element("div", "fc-preview-note", reflowNote(p.note)), 1392, 452, 400, 200);
-    title.style.opacity = note.style.opacity = quick ? "1" : "0";
+    image.style.opacity = String(fx.value);
+    title.style.opacity = note.style.opacity = quick ? String(fx.value) : "0";
     panel.append(image, title, note);
     if (!quick) fades.push({ els: [title, note], text: true, tw: new Tween(0, 1, PREVIEW_FADE, EASE.quad.in) });
     shown = { image, title, note, preview: p.preview };
@@ -203,18 +207,23 @@ export async function openFlowchart(ui, vm, jump, keep = null, opts = {}) {
   }
 
   // A selection (0x10ba4): the cursor to the node; when the preview differs, the preview changes and the flash starts;
-  // a key's move scrolls the chart to show it (0x10d5c), a pointer's or the player's scroll does not.
+  // a key's move scrolls the chart to show it (0x10d5c), unless a player scroll is active (clearing its re-selection
+  // flag, 0x117d0); a pointer's or the player's scroll does not. From the gallery with no requested scene the cursor
+  // stays hidden until the opening fade ends (0xf8fc / 0x1121c, N2-165).
   function select(p, how = "key") {
     at.row = p.row; at.col = p.col;
     place(cursor, p.x, p.y); place(flash, p.x, p.y);
-    cursor.style.display = flash.style.display = "block";
+    if (how !== "open" || !opts.gallery || requested >= 0) cursor.style.display = flash.style.display = "block";
     if (!shown || shown.preview !== p.preview) {
       preview(p);
       if (how !== "open") { flashAt = 0; flash.style.opacity = String(cgCursorLight(0)); }
     }
     if (how === "key") {
-      const to = scrollFor(layout, at, view.scrollTop);
-      if (to !== null) scrollTw = new Tween(view.scrollTop, to, FLOW_SCROLL_TIME, EASE.quad.out);
+      if (player && scrollTw && !scrollTw.done) player = false;
+      else {
+        const to = scrollFor(layout, at, view.scrollTop);
+        if (to !== null) scrollTw = new Tween(view.scrollTop, to, FLOW_SCROLL_TIME, EASE.quad.out);
+      }
     }
   }
   let how = "pointer";
@@ -244,7 +253,7 @@ export async function openFlowchart(ui, vm, jump, keep = null, opts = {}) {
     ui.keyFn = null;
     if (opts.gallery) { replayOut(() => jump(p.script, p)); return; }
     const ask = vm.system?.messages?.["1497"] || "Rewind to the selected scene?^Any progress will be lost.";
-    ui.dialog(ask.replace("^", "\n"), () => jump(p.script, p), reopen);
+    ui.dialog(ask.replace("^", "\n"), () => close(() => jump(p.script, p), { bgFade: true }), reopen);
   }
 
   // The nodes: thumbnails of completed scenes, flow_sam_non otherwise; only the selectable ones take the cursor.
@@ -363,12 +372,27 @@ export async function openFlowchart(ui, vm, jump, keep = null, opts = {}) {
   // second, eased in; input waits for it (state 2), and then the selection is made again (0x10ba4). From the gallery its
   // column leaves meanwhile, eased out (0x8400 -> 0x7624). Closing (state 5, 0x11bec): the day titles go at once and the
   // rest from 1 to 0 over half a second, eased out; from the gallery the gallery fades the page out (0x7624, 0x6bbc).
-  const fading = [...page.children].filter((e) => !e.classList.contains("menubg") && !e.classList.contains("fc-help"));
+  const fading = [...page.children].filter((e) => !e.classList.contains("menubg") && !e.classList.contains("fc-help") && e !== panel);
   let fx = fadeIn(), closing = false;
   if (opts.reopened) fx.step(Infinity);
   let replaying = false;
   const ready = () => fx.done && !closing && !replaying;
-  const setAlpha = () => { for (const e of fading) e.style.opacity = String(fx.value); if (!guide) drawHelp(fx.value); };
+  // The preview panel fades each child individually so the backdrop blends through the glyphs (native 0x1697c, N2-168).
+  const setPanelAlpha = (a) => {
+    infoBase.style.opacity = String(a);
+    thisScene.style.opacity = String(a);
+    if (shown) {
+      shown.image.style.opacity = String(a);
+      if (!fades.some((f) => f.els.includes(shown.title))) shown.title.style.opacity = String(a);
+      if (!fades.some((f) => f.els.includes(shown.note))) shown.note.style.opacity = String(a);
+    }
+    for (const f of fades) for (const e of f.els) e.style.opacity = String(f.tw.value * a);
+  };
+  const setAlpha = () => {
+    for (const e of fading) e.style.opacity = String(fx.value);
+    setPanelAlpha(fx.value);
+    if (!guide) drawHelp(fx.value);
+  };
   setAlpha();
   if (guide) drawHelp(guide.alpha);
   page.style.pointerEvents = "none";
@@ -377,8 +401,15 @@ export async function openFlowchart(ui, vm, jump, keep = null, opts = {}) {
   ui.animate((dt) => {
     if (!fx.done) {
       fx.step(dt); setAlpha();
-      if (fx.done && closing) { closing.then(); return; }
+      if (fx.done && closing) {
+        if (closing.bgFade) { closing.bgFade = false; closing.bgLeft = 30; ui.menuBg?.set(-1 / 30); return; }
+        const go = closing.then; closing.then = null; go?.(); return;
+      }
       if (fx.done) page.style.pointerEvents = "";
+    } else if (closing && closing.bgLeft > 0) {
+      closing.bgLeft -= dt;
+      if (closing.bgLeft <= 0) { const go = closing.then; closing.then = null; go?.(); }
+      return;
     }
     if (guide) { guide.step(dt); drawHelp(guide.alpha); }
     if (fx.done && !opened && !closing) {
@@ -392,7 +423,7 @@ export async function openFlowchart(ui, vm, jump, keep = null, opts = {}) {
     sinceChange += dt;
     fades = fades.filter((f) => {
       const v = f.tw.step(dt);
-      for (const e of f.els) e.style.opacity = String(v);
+      for (const e of f.els) e.style.opacity = String(v * fx.value);
       if (f.tw.done && f.remove) for (const e of f.els) e.remove();
       return !f.tw.done;
     });
@@ -413,12 +444,13 @@ export async function openFlowchart(ui, vm, jump, keep = null, opts = {}) {
       if (tw.done && then) { const go = then; then = null; go(); }
     });
   }
-  function close(then) {
+  function close(then, { bgFade = false } = {}) {
     if (closing || replaying || !fx.done) return;
     for (const d of titleDays) d.group.style.visibility = "hidden";
+    ui.backFn = null;
     ui.keyFn = () => true;
     if (opts.gallery) { then(); return; }
-    closing = { then };
+    closing = { then, bgFade, bgLeft: 0 };
     page.style.pointerEvents = "none";
     fx = fadeOut();
   }
@@ -427,7 +459,6 @@ export async function openFlowchart(ui, vm, jump, keep = null, opts = {}) {
   // The first selection (0xf8fc): the requested scene's part (the game's current scene F110, the gallery's after a
   // replay, else row 0, column 0), scrolled to at once; its preview shows. The cursor shows on it if it is selectable.
   cursor.style.display = flash.style.display = "none";
-  const requested = keep?.flag ?? (game ? vm.flow.current : opts.select ?? -1);
   const start = layout.rows.flatMap((r) => r.parts).find((p) => requested >= 0 && p.flag === requested);
   if (start) { at.row = start.row; at.col = start.col; }
   const first = layout.part(at.row, at.col);
@@ -440,7 +471,7 @@ export async function openFlowchart(ui, vm, jump, keep = null, opts = {}) {
     const to = i !== undefined ? scrollFor(layout, at, 0) : Math.max(0, Math.min(Math.max(0, layout.scrollMax), layout.part(Math.max(0, at.row - 1), 0).y - 4));
     if (to !== null) setScroll(to);
   } else setScroll(0);
-  if (shown) shown.title.style.opacity = shown.note.style.opacity = "1";
+  if (shown) shown.title.style.opacity = shown.note.style.opacity = String(fx.value);
   fades = [];
   scrolled();
 }

@@ -296,7 +296,7 @@
   const CLIPS = [
     ["AV1 (made by CI, 1080p)", "av1.mp4", 'video/mp4; codecs="av01.0.08M.08"', 30],
     ["AV1 (the game's logo movie)", "game-av1.mp4", 'video/mp4; codecs="av01.0.08M.08"', 30],
-    ["fallback: H.264 (made by CI, 1080p)", "h264.mp4", 'video/mp4; codecs="avc1.640028"', 30],
+    ["fallback: H.264 (made by CI, 1080p)", "h264.mp4", 'video/mp4; codecs="avc1.640029"', 30],
     ["fallback: HEVC (made by CI, 1080p)", "hevc.mp4", 'video/mp4; codecs="hvc1.1.6.L120.90"', 30],
   ];
   function play(url, { seconds = 10, seek = true } = {}) {
@@ -387,7 +387,7 @@
   async function gameFiles() {
     const there = await fetch("/assets/system.json", { method: "HEAD" }).then((r) => r.ok, () => false);
     if (!there) { add("Game files", "heavy cases", null, "skipped: the game's files are not installed"); return; }
-    await test("Game files", "opening movie (op1_arc.mp4, 1080p AV1, 6 s of it)", async () => {
+    await test("Game files", "opening movie (op1_arc.mp4, 1080p, 6 s of it)", async () => {
       const [ok, detail] = await play("/assets/movie/op1_arc.mp4", { seconds: 6, seek: false });
       return [ok, detail];
     });
@@ -426,8 +426,13 @@
     const av1 = state("Movies", "AV1 (the game's logo movie): plays") === "ok" && state("Movies", "AV1 (made by CI, 1080p): plays") === "ok";
     const fallbacks = ["H.264", "HEVC"].filter((c) => results.some((r) => r.group === "Movies" && r.name.startsWith(`fallback: ${c}`) && r.name.endsWith("plays") && r.state !== "fail" && /played/.test(r.detail)));
     const opus = state("Sound", "decodeAudioData, Ogg Opus (made by CI)") === "ok" && state("Sound", "decodeAudioData, Ogg Opus (an interface sound of the game)") === "ok";
+    const h264Plays = fallbacks.includes("H.264");
     const verdicts = {
-      movies: av1 ? "AV1 plays: the game's movies need no fallback here" : `AV1 does NOT play here: the movies will be passed over${fallbacks.length ? `; ${fallbacks.join(" and ")} would play` : ""}`,
+      movies: av1
+        ? "AV1 plays: the game's movies need no fallback here"
+        : h264Plays
+          ? "H.264 fallback plays: the app downloads and plays H.264 movies on this device (AV1 hardware decode is not present)"
+          : `AV1 does NOT play here: the movies will be passed over${fallbacks.length ? `; ${fallbacks.join(" and ")} would play` : ""}`,
       sound: opus ? "Ogg Opus decodes: voices, music and sounds need no fallback here" : "Ogg Opus does NOT decode here: the game would be silent",
     };
     const d = N.device || {};

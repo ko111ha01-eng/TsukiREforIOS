@@ -3,7 +3,7 @@ import { TouchFx } from "./touchfx.js";
 import { installTouch } from "./touch.js";
 import { relettered } from "./confart.js";
 import { Renderer } from "./renderer.js";
-import { Audio } from "./audio.js";
+import { Audio, VOLUME_DEFAULTS, CHARACTERS } from "./audio.js";
 import { TextBox } from "./textbox.js";
 import { VM, markSaved } from "./vm.js";
 import { QUICK_BAR, UI } from "./ui.js";
@@ -62,6 +62,11 @@ addEventListener("pointerdown", (e) => {
 const gfx = new Renderer($("gl"));
 const audio = new Audio();
 const text = new TextBox();
+window.__tsukiTrimMemory = () => {
+  const gfxRes = gfx.evict?.(true);
+  const audioRes = audio.trimCache?.();
+  return { gfx: gfxRes, audio: audioRes };
+};
 
 function toast(msg, ms = 2000) {
   const t = $("toast");
@@ -234,18 +239,30 @@ function playMovie(name, opts = {}) {
     v.loop = false;
     v.titleLoop = false;
     v.volume = audio.vol.bgmMute ? 0 : Math.max(0, Math.min(1, audio.vol.bgm));   // movies play at the music volume
-    v.muted = !!audio.muted;
+    v.muted = !!audio.muted || !!audio.vol.bgmMute;
     // Skip and auto are put aside while a story movie plays (0x402a0) and come back after it (0x40a00); the fast-forward key, read every frame, comes back by
     // itself (syncFastForward, N2-208, N2-209).
     const modes = opts.story ? { skip: vm.skipToggle, auto: vm.auto } : null;
     if (modes) { if (vm.skipOn) setSkip(false); if (vm.auto) setAuto(false); }
     const look = opts.story ? movieLook(opts.number) : null;
+    const fadePic = !look && !!(opts.gallery || opts.fade);
     const rule = opts.story ? STORY_MOVIES[opts.number] : null;
     // the gallery lists a movie only once it has been seen, the prologue aside, which asks nothing there
     movieAsk = movieQuestion(opts.number, !!opts.gallery || !!opts.seen || (!!rule && !!((vm.getVar("G005") >> rule[0]) & 1)));
-    const cover = look ? movieCover() : null;
-    let alpha = look && look.fadeIn ? 0 : 1, frames = 0, passing = false, music = false, chimed = false, last = null, ended = false;
-    if (cover) { cover.style.background = look.white ? "#fff" : "#000"; cover.style.display = "block"; cover.style.opacity = String(1 - alpha); }
+    const cover = look || fadePic ? movieCover() : null;
+    let alpha = (look && look.fadeIn) || fadePic ? 0 : 1, frames = 0, passing = false, fadingOut = false, music = false, chimed = false, last = null, ended = false;
+    if (cover) {
+      const white = look ? look.white : (opts.number === 5 || name === "op1_arc");
+      cover.style.background = white ? "#fff" : "#000";
+      cover.style.display = "block";
+      cover.style.opacity = String(1 - alpha);
+    }
+    const beginFadeOut = () => {
+      if (fadingOut) return;
+      fadingOut = true;
+      if (cover) cover.style.background = "#000";
+      opts.onFadeOut?.();
+    };
     const prologueMusic = () => { if (!music && opts.number === 4) { music = true; audio.playBGM(2, {}); } };
     const cue = opts.music;
     const listen = () => { if (cue && v.currentTime >= cue.at) { v.removeEventListener("timeupdate", listen); audio.playBGM(cue.n, {}); } };
@@ -272,34 +289,59 @@ function playMovie(name, opts = {}) {
       res();
     };
     moviesDone = () => {
-      if (!look) { finish(); return; }
+      if (!look && !fadePic) { finish(); return; }
       if (passing) return;
       passing = true;
-      prologueMusic();
+      if (look) prologueMusic();
+      if (fadePic) beginFadeOut();
     };
     movieCanPass = look ? () => !rule || opts.seen || !!((vm.getVar("G005") >> rule[0]) & 1) : null;
-    v.onended = v.onerror = () => { ended = true; if (!look) finish(); };
-    if (look) {
+    v.onended = v.onerror = () => {
+      ended = true;
+      if (!look && !fadePic) finish();
+      else if (fadePic) beginFadeOut();
+    };
+    if (look || fadePic) {
       const step = (now) => {
-        if (!moviesDone && !passing) return;
+        if (!moviesDone && !passing && !fadingOut) return;
         const dt = last === null ? 0 : Math.min(10, ((now - last) * 60) / 1000);
         last = now;
-        if (v.readyState >= 2 && !v.paused) frames = Math.floor(v.currentTime * 60);
-        if (look.chime !== null && !chimed && frames >= look.chime && v.readyState >= 2) { chimed = true; audio.playSys(7, "se"); }
-        if (opts.number === 4 && frames > 21599) prologueMusic();
-        if (passing) alpha = Math.max(0, alpha - dt / 60);
-        else if (frames >= look.leaveAt || ended) alpha = look.fadeOut ? Math.max(0, alpha - dt / look.fadeOut) : 0;
-        else if (look.fadeIn) alpha = Math.min(1, alpha + dt / look.fadeIn);
-        cover.style.opacity = String(1 - alpha);
-        if (opts.number === 5 && frames >= 60) cover.style.background = "#000";
-        if ((passing || ended) && alpha <= 0) { finish(); return; }
+        if (look) {
+          if (v.readyState >= 2 && !v.paused) frames = Math.floor(v.currentTime * 60);
+          if (look.chime !== null && !chimed && frames >= look.chime && v.readyState >= 2) { chimed = true; audio.playSys(7, "se"); }
+          if (opts.number === 4 && frames > 21599) prologueMusic();
+          if (passing) alpha = Math.max(0, alpha - dt / 60);
+          else if (frames >= look.leaveAt || ended) alpha = look.fadeOut ? Math.max(0, alpha - dt / look.fadeOut) : 0;
+          else if (look.fadeIn) alpha = Math.min(1, alpha + dt / look.fadeIn);
+          cover.style.opacity = String(1 - alpha);
+          if (opts.number === 5 && frames >= 60) cover.style.background = "#000";
+          if ((passing || ended) && alpha <= 0) { finish(); return; }
+        } else {
+          // Gallery/faded movie (N2-55 / 0x17c0 / 0x1ec0): fade in at 0.05/frame (20 frames), fade out over 30 frames (0.5 s).
+          if (passing || ended) {
+            beginFadeOut();
+            alpha = Math.max(0, alpha - dt / 30);
+          } else {
+            alpha = Math.min(1, alpha + dt * 0.05);
+            if (alpha >= 1) cover.style.background = "#000";
+          }
+          cover.style.opacity = String(1 - alpha);
+          if ((passing || ended) && alpha <= 0) { finish(); return; }
+        }
         requestAnimationFrame(step);
       };
       requestAnimationFrame(step);
     }
     // Before the first click a browser refuses to start a movie with sound: it then plays muted rather than not at all.
     v.play().catch((e) => {
-      if (e && e.name === "NotAllowedError" && !v.muted) { v.muted = true; v.play().catch(() => { ended = true; if (!look) finish(); }); } else { ended = true; if (!look) finish(); }
+      if (e && e.name === "NotAllowedError" && !v.muted) {
+        v.muted = true;
+        v.play().catch(() => { ended = true; if (!look && !fadePic) finish(); else if (fadePic) beginFadeOut(); });
+      } else {
+        ended = true;
+        if (!look && !fadePic) finish();
+        else if (fadePic) beginFadeOut();
+      }
     });
   });
 }
@@ -355,6 +397,7 @@ const vm = new VM({
   onSceneSkip: (confirm) => (confirm ? ui.confirmSystem(vm.system?.messages?.["232"] || "Jump to Next Scene?", { startNo: true }) : Promise.resolve(true)),
   onCountdown: countdownFrame,
   onLock: (on) => lockControls(on),
+  onBeforeTransition: (now) => gfx.drawLayers([...vm.layers.values()], now, vm.layers),
 });
 vm.externalTicks = true;   // the frame loop below steps the game's frames (vm.tick)
 vm.useFrameTime();         // and the story's clocks with them, a whole frame at a time (TODO items 123, 146)
@@ -589,14 +632,14 @@ let afterEnd = null, replayFrom = null;
 // save (0x47b10). The game starts those through ARCHIVE, which sets F024, F025 and F028 to 1 and F026 to the scene's
 // jump number (G008) before jumping there; RTST then makes each scene current and its RDED ends the replay.
 // vars: the story's variables to start with (a rewind from the flowchart keeps some).
-async function startAt(i, label, { continueFlow = false, then = null, replay = false, jump = 0, vars = null, onFirstPicture = null } = {}) {
+async function startAt(i, label, { continueFlow = false, then = null, replay = false, jump = 0, vars = null, onFirstPicture = null, fadeMusic = false } = {}) {
   afterEnd = then;
   audio.start();
   const keepMusic = vm.keepMusic;
   vm.keepMusic = false;
   vm.stop();
   vm.onFirstFade = onFirstPicture;
-  audio.stopAll({ keepMusic });
+  audio.stopAll({ keepMusic, fadeMs: fadeMusic ? 500 : 0 });
   vm.replay = replay;
   vm.replaySource = replay ? replayFrom : null;   // a replay from the gallery's flowchart passes RDAS by (0x79b78, N2-2)
   vm.setLocked(false);
@@ -727,7 +770,7 @@ function compactHtml(html) {
 function thumbnail() {
   const c = document.createElement("canvas");
   c.width = 288; c.height = 162;
-  gfx.present(vm.now(), false);   // the picture alone: the text window is not part of a save's picture
+  gfx.presentForSave(vm.now());   // sharp scene without menu blur, text window, film grain, or parent size class (N2-140, N2-141)
   c.getContext("2d").drawImage($("gl"), 0, 0, 288, 162);
   gfx.present(vm.now());
   return c.toDataURL("image/jpeg", 0.72);
@@ -747,14 +790,17 @@ function makeSave({ quick = false } = {}) {
   s.note = p.noteText ?? ((p.page || []).at(-1) || "");
   return s;
 }
-// Every save starts a 180-frame wait in which quick save is refused (0x40e70(0xb4)).
+// Every quick/automatic save (and boot) starts a 180-frame wait (0x40e70(0xb4)) in which quick save is refused,
+// save list A is ignored (N2-138), and automatic saves are kept in memory only (N2-139).
 let saveCooldownUntil = 0;
+const saveCooling = () => performance.now() < saveCooldownUntil;
 function savedNow() { saveCooldownUntil = performance.now() + 3000; }
 
 // Automatic saves (native 0x52aa0): the latest checkpoint goes to automatic slot 100, the others move down one, and
 // the 39th is dropped (slots 100-138). Not when it is the same point as the newest one (0x52a20), nor in a gallery
 // replay (0x47b10).
 const AUTO = "tsuki.autosaves", AUTO_SLOTS = 39;
+let memAutosave = null;   // automatic save made during cooldown (exists in memory only, N2-139)
 function autosaves() { try { return JSON.parse(localStorage.getItem(AUTO) || "[]"); } catch { return []; } }
 function autosave() {
   const p = vm.savePoint;
@@ -764,10 +810,17 @@ function autosave() {
   const s = { ...p, html: compactHtml(p.html), auto: true, vars: markSaved(p.vars), when: Date.now() };
   s.thumb = thumbnail();
   s.note = p.noteText ?? ((p.page || []).at(-1) || "");
+  if (saveCooling()) {
+    // 0x52b6c-0x52b80 (N2-139): during cooldown the record is not written to storage or Continue target.
+    memAutosave = s;
+    savedNow();
+    popup("autosave");
+    return true;
+  }
   list.unshift(s);
   list.length = Math.min(list.length, AUTO_SLOTS);
   for (let n = list.length; n > 0; n--) {
-    try { localStorage.setItem(AUTO, JSON.stringify(list.slice(0, n))); popup("autosave"); return true; } catch { /* full: keep fewer */ }
+    try { localStorage.setItem(AUTO, JSON.stringify(list.slice(0, n))); memAutosave = null; savedNow(); popup("autosave"); return true; } catch { /* full: keep fewer */ }
   }
   return false;
 }
@@ -870,13 +923,14 @@ function gallery(section, opts = {}) {
 function galleryEnv() {
   return {
     toast, titleVideo, titleMusic, flowchart, playMovie, endMovie: () => passMovie(),
-    // An episode from the Ending List: played from its start, then back to the list.
+    // An episode from the Ending List: fade music out over 0.5 s (N2-128), play from its start, then return with the cursor on that entry (N2-59, N2-66).
     playEpisode: (e) => {
       ui.close(); stage.classList.remove("notext"); setSkip(false); setAuto(false);
       const i = vm.index.names.indexOf(e.script);
       const jump = Number(Object.keys(vm.index.jump).find((k) => vm.index.jump[k] === i)) || 0;
       replayFrom = "ending";
-      startAt(i, e.label || undefined, { then: () => gallery("ending"), replay: true, jump });
+      audio.fadeOutMusic?.(500);
+      startAt(i, e.label || undefined, { then: () => gallery("ending", { select: e.scene ?? e.id ?? e.script }), replay: true, jump, fadeMusic: true });
     },
   };
 }
@@ -884,6 +938,88 @@ function galleryEnv() {
 const QUICK = "tsuki.quicksave";
 let hasQuick = false;
 try { hasQuick = !!localStorage.getItem(QUICK); } catch { /* none */ }
+
+// Save data export & import (#135): collects / restores all tsuki.* localStorage keys.
+function exportSaves() {
+  const keysOut = {};
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith("tsuki.")) keysOut[k] = localStorage.getItem(k);
+    }
+  } catch (e) { console.warn("exportSaves:", e); }
+  const d = new Date();
+  const p2 = (n) => String(n).padStart(2, "0");
+  const filename = `tsukihime-saves-${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}.json`;
+  const json = JSON.stringify({ format: "tsuki-saves-v1", exportedAt: d.toISOString(), keys: keysOut }, null, 2);
+  try {
+    const blob = new Blob([json], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch { /* download unavailable */ }
+  return json;
+}
+function importSaves(jsonText) {
+  let data;
+  try { data = JSON.parse(jsonText); } catch { return { ok: false, error: "Invalid JSON file." }; }
+  if (!data || data.format !== "tsuki-saves-v1" || !data.keys || typeof data.keys !== "object" || Array.isArray(data.keys)) {
+    return { ok: false, error: "Unrecognized save backup format." };
+  }
+  let count = 0;
+  try {
+    for (const [k, v] of Object.entries(data.keys)) {
+      if (!k.startsWith("tsuki.") || typeof v !== "string") continue;
+      localStorage.setItem(k, v);
+      count++;
+    }
+  } catch (e) {
+    return { ok: false, error: e?.message || "Failed to write save data." };
+  }
+  // Reload live state from restored storage keys.
+  settings = { ...DEFAULTS };
+  try { Object.assign(settings, JSON.parse(localStorage.getItem("tsuki.settings") || "{}")); } catch { /* defaults */ }
+  if (ui.env) ui.env.settings = settings;
+  setSetting("textSpeed", settings.textSpeed);
+  try {
+    const savedVol = JSON.parse(localStorage.getItem("tsuki.volumes") || "{}");
+    audio.vol = { ...structuredClone(VOLUME_DEFAULTS), ...savedVol };
+    for (const k of ["chars", "charOn"]) {
+      const def = VOLUME_DEFAULTS[k];
+      audio.vol[k] = Array.from({ length: CHARACTERS }, (_, i) => (Array.isArray(audio.vol[k]) && audio.vol[k][i] !== undefined ? audio.vol[k][i] : def[i]));
+    }
+    audio.applyVolumes();
+  } catch { /* defaults */ }
+  const freshKeys = new KeyMap();
+  keys.map = freshKeys.map;
+  keys.index();
+  try { vm.globals = JSON.parse(localStorage.getItem("tsuki.globals") || "{}"); } catch { vm.globals = {}; }
+  vm.loadRead?.();
+  vm.loadReadBlocks?.()?.catch?.(() => {});
+  try {
+    const savedFlow = JSON.parse(localStorage.getItem("tsuki.flow.v2") || "{}");
+    vm.flow.started = new Set(savedFlow.started || []);
+    vm.flow.completed = new Set(savedFlow.completed || []);
+    vm.flow.secondary = new Set(savedFlow.secondary || []);
+    vm.flow.migrated = !!savedFlow.migrated;
+    vm.flow.endingsInferred = !!savedFlow.endingsInferred;
+  } catch { /* keep current */ }
+  try {
+    const savedUnlocks = JSON.parse(localStorage.getItem("tsuki.unlocks.v1") || "{}");
+    vm.unlocks.images = new Set(savedUnlocks.images || []);
+    vm.unlocks.seen = new Set(savedUnlocks.seen || []);
+    vm.unlocks.music = new Set(savedUnlocks.music || []);
+    vm.unlocks.movies = new Set(savedUnlocks.movies || []);
+    if (vm.gallery) vm.unlocks.install(vm.gallery);
+  } catch { /* keep current */ }
+  try { hasQuick = !!localStorage.getItem(QUICK); } catch { hasQuick = false; }
+  return { ok: true, count };
+}
 
 function rewind(toChoice) {
   if (vm.locked || !vm.canRewind(toChoice)) return;
@@ -902,21 +1038,22 @@ const ui = new UI({
 ui.touch = touch.on ? touch : null;   // the screens ask it for their touch layouts
 ui.env = {
   newGame, startStory, firstLaunch: () => firstLaunch, loadSave, makeSave, toTitle, flowchart, gallery, toast, settings, titleVideo, titleHold, titleMusic,
-  setSetting, autosaves, preloadGallery,
+  setSetting, autosaves, preloadGallery, exportSaves, importSaves,
   resetSettings: () => { settings = { ...DEFAULTS }; ui.env.settings = settings; for (const [k, v] of Object.entries(settings)) setSetting(k, v); audio.resetVolumes(); keys.reset(); },
   toggleAuto, toggleSkip, rewind,
   // the quick bar's own (ui.buildPanel): the log, hiding the text, full screen, and the system menu (row: opened on Save 0, Load 1 or Config 2)
-  log: () => { if (vm.running && !vm.choosing) ui.backlog(); },
+  log: () => { if (vm.running && !vm.locked && !moviesDone) ui.backlog(); },
   hideText, fullscreen: toggleFullscreen, menu: (row = null) => { if (vm.running && !vm.locked) systemMenu(row); },
   quickRecord: () => { try { return JSON.parse(localStorage.getItem(QUICK) || "null"); } catch { return null; } },
   canPanel: () => (vm.running || vm.restoring) && (!ui.open || (ui.screen === "dialog" && ui.panelOpen)) && !moviesDone && !vm.locked,
   hasQuickSave: () => hasQuick,
   savedNow,
+  saveCooling,
   // Quick save (native 0x4e170 result 9): the checkpoint to slot 139, refused (sound 2) without one or within 180
   // frames of the last save. Quick load (dialog 9, starting on No) shows the quick save's picture under the question
   // (0x89590 -> 0x4ae90), and is refused when slot 139 is empty. Neither in a gallery replay (0x4e0c0).
   quickSave: () => {
-    const s = vm.replay || performance.now() < saveCooldownUntil ? null : makeSave({ quick: true });
+    const s = vm.replay || saveCooling() ? null : makeSave({ quick: true });
     if (!s) { ui.sound(2); return; }
     try { localStorage.setItem(QUICK, JSON.stringify(s)); hasQuick = true; savedNow(); popup("quicksave"); } catch (e) { toast(e.message, 4000); }
   },
@@ -1031,13 +1168,30 @@ stage.addEventListener("auxclick", (e) => { if (e.button === 1) { e.preventDefau
 const WHEEL = { notch: 50, pause: 200, gap: 150, after: 400 };
 let choiceWheelSum = 0, wheelSum = 0, wheelAt = -Infinity, wheelUsed = false, wheelStepAt = -Infinity, wheelHold = -Infinity;
 stage.addEventListener("wheel", (e) => {
-  if (ui.choiceWheel && choosing()) {
-    choiceWheelSum += e.deltaY;
-    if (Math.abs(choiceWheelSum) >= 50) { ui.choiceWheel(choiceWheelSum); choiceWheelSum = 0; }
-    return;
-  }
   // (a turn that began over a screen, the log scrolled past its end say, does not carry on into the story)
   if (ui.open || !vm.running || vm.locked) { wheelAt = e.timeStamp; wheelUsed = true; wheelHold = e.timeStamp + WHEEL.after; return; }
+  if (choosing()) {
+    if (e.deltaY < 0 && !moviesDone && e.timeStamp >= wheelHold) {
+      const flowing = e.timeStamp - wheelAt < WHEEL.pause;
+      wheelAt = e.timeStamp;
+      if (!flowing) { wheelSum = 0; wheelUsed = false; }
+      wheelSum += e.deltaMode === 0 ? e.deltaY : e.deltaY * WHEEL.notch;
+      if (wheelSum <= -WHEEL.notch && e.timeStamp - wheelStepAt >= WHEEL.gap) {
+        wheelStepAt = e.timeStamp;
+        wheelSum = 0;
+        wheelUsed = true;
+        choiceWheelSum = 0;
+        ui.backlog();
+      }
+      return;
+    }
+    wheelSum = 0;
+    if (ui.choiceWheel) {
+      choiceWheelSum += e.deltaY;
+      if (Math.abs(choiceWheelSum) >= 50) { ui.choiceWheel(choiceWheelSum); choiceWheelSum = 0; }
+    }
+    return;
+  }
   if (e.timeStamp < wheelHold) { wheelAt = e.timeStamp; return; }
   // One turn is one step. A wheel's notch is a step by itself; a trackpad's stream of small moves adds up to one, and the
   // rest of that swipe (its coasting too, and the tail of a swipe that began in a screen now closed) is passed over
@@ -1089,7 +1243,7 @@ function runAction(act, e = {}) {
     case "skip": if (!choosing()) toggleSkip(); return true;
     case "auto": toggleAuto(); return true;
     case "rewind": if (vm.running) rewind(false); return true;
-    case "log": if (vm.running && !choosing() && !moviesDone) ui.backlog(); return true;
+    case "log": if (vm.running && !moviesDone) ui.backlog(); return true;
     case "bar": if (vm.running && !choosing()) ui.modePanel(); return true;
     case "hide": hideText(); return true;
     case "voice": vm.replayVoice(); return true;
@@ -1124,47 +1278,114 @@ addEventListener("blur", () => fastForwardKey(false));   // a key let go in anot
 // The Gamepad API's standard layout numbers the face buttons by position (0 bottom = B, 1 right = A, 2 left = Y, 3 top = X
 // on a Nintendo layout). On the story screen a button runs its action; in the menus it is the menus' key; held
 // directions repeat.
-const PAD = { 1: "A", 0: "B", 2: "Y", 3: "X", 12: "Up", 13: "Down", 14: "Left", 15: "Right", 5: "R", 4: "L", 9: "Y", 6: "ZL", 7: "ZR" };
+const PAD = { 1: "A", 0: "B", 2: "Y", 3: "X", 8: "Minus", 9: "Plus", 12: "Up", 13: "Down", 14: "Left", 15: "Right", 5: "R", 4: "L", 6: "ZL", 7: "ZR" };
 const PAD_MENU = { A: "Enter", B: "Escape", Up: "ArrowUp", Down: "ArrowDown", Left: "ArrowLeft", Right: "ArrowRight", L: "Tab", R: "Tab" };
 const PAD_STORY = { A: "advance", Down: "advance", Y: "menu", X: "log", Up: "bar", R: "skip", L: "auto", ZL: "rewind" };
+const PAD_VIEWER = { L: "q", R: "e", ZL: "z", ZR: "x", X: "Home" };
+const viewerOpen = () => ui.open && !!document.querySelector(".gl-viewer");
+const movieDialogOpen = () => !!document.querySelector("#sysui .dialog:not(.notice)");
 const padHeld = new Map();
+let padLastTime = null, viewerDrag = null;
 // repeat: a held direction's repeat (KeyboardEvent.repeat), which choices and dialogs treat differently from a press.
 function padKey(btn, down = true, repeat = false) {
-  if (btn === "ZR") { fastForwardKey(down); return; }
+  if (btn === "ZR") {
+    if (viewerOpen()) {
+      if (down) dispatchEvent(new KeyboardEvent("keydown", { key: PAD_VIEWER.ZR, repeat, bubbles: true, cancelable: true }));
+      return;
+    }
+    fastForwardKey(down);
+    return;
+  }
   if (!down) return;
+  if (moviesDone && !movieDialogOpen() && (btn === "B" || btn === "Plus")) {
+    passMovie();
+    return;
+  }
+  if (viewerOpen() && PAD_VIEWER[btn]) {
+    dispatchEvent(new KeyboardEvent("keydown", { key: PAD_VIEWER[btn], repeat, bubbles: true, cancelable: true }));
+    return;
+  }
+  if (!ui.open && choosing() && !ui.panelOpen && btn === "X") {
+    runAction("log", { repeat });
+    return;
+  }
   if (ui.open || choosing() || (ui.panelOpen && ui.panel.keyboard)) {
     const key = PAD_MENU[btn];
     if (key) dispatchEvent(new KeyboardEvent("keydown", { key, shiftKey: btn === "L", repeat, bubbles: true, cancelable: true }));
     return;
   }
-  if (btn === "B") { if (askingSkip()) passMovie(); else if (vm.skipOn) setSkip(false); return; }
+  if (btn === "B") { if (vm.skipOn) setSkip(false); return; }
+  if (btn === "Minus") { runAction("hide", { repeat }); return; }
+  if (btn === "Plus") {
+    if (vm.running && !vm.locked) {
+      if (ui.panelOpen) ui.closePanel();
+      else runAction("bar", { repeat });
+    }
+    return;
+  }
   if (PAD_STORY[btn]) runAction(PAD_STORY[btn], { repeat });
+}
+function endViewerDrag() {
+  if (!viewerDrag) return;
+  const { el, x, y } = viewerDrag;
+  viewerDrag = null;
+  if (el.isConnected && typeof PointerEvent === "function") {
+    el.dispatchEvent(new PointerEvent("pointerup", { pointerId: 99, pointerType: "mouse", clientX: x, clientY: y, bubbles: true, cancelable: true }));
+  }
 }
 // In the menus (a screen, the quick bar or a choice up) the right stick goes with the D-pad: their direction masks
 // (0x100010 up, 0x400040 down, 0x800080 left, 0x200020 right) take the second stick's directions, set past 80 of 128
 // (0xb3a18), and the PC build feeds that stick from the pad's right stick, past its dead zone of 7849 / 32767. The left
-// stick is the first, which scrolls (flowchart.js stickY). Directions pulse as the input's repeat does: at the push,
-// after 15 frames, then every 5 (0xb3a18 with +0x3ec / +0x3e8).
+// stick is the first, which scrolls (flowchart.js stickY, config, log/save lists) and pans the CG viewer.
+// Directions pulse as the input's repeat does: at the push, after 15 frames, then every 5 (0xb3a18 with +0x3ec / +0x3e8).
 const STICK_DEAD_ZONE = 7849 / 32767, STICK_DIR = 80 / 128;
 function pollGamepads(now) {
+  const dt = padLastTime === null ? 1 : Math.min(4, Math.max(0, ((now - padLastTime) * 60) / 1000));
+  padLastTime = now;
   const pads = navigator.getGamepads ? navigator.getGamepads() : [];
   const pressed = new Set();
   const menus = ui.open || ui.panelOpen || choosing();
+  const viewerEl = ui.open ? document.querySelector(".gl-viewer") : null;
+  const viewer = !!viewerEl;
+  let lx = 0, ly = 0;
   for (const pad of pads) {
     if (!pad || pad.mapping !== "standard") continue;
     pad.buttons.forEach((b, i) => { if (b.pressed && PAD[i]) pressed.add(i); });
-    if (!menus) continue;
     const ax = (k) => { const v = pad.axes?.[k] ?? 0; return Math.abs(v) < STICK_DEAD_ZONE ? 0 : v; };
+    lx += ax(0);
+    ly += ax(1);
+    if (!menus) continue;
     if (ax(3) < -STICK_DIR) pressed.add(12);
     if (ax(3) > STICK_DIR) pressed.add(13);
     if (ax(2) < -STICK_DIR) pressed.add(14);
     if (ax(2) > STICK_DIR) pressed.add(15);
   }
+  lx = Math.max(-1, Math.min(1, lx));
+  ly = Math.max(-1, Math.min(1, ly));
+  if (viewerEl && (lx !== 0 || ly !== 0) && typeof PointerEvent === "function") {
+    if (!viewerDrag || viewerDrag.el !== viewerEl) {
+      endViewerDrag();
+      const r = viewerEl.getBoundingClientRect();
+      const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+      viewerDrag = { el: viewerEl, x: cx, y: cy };
+      viewerEl.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 99, pointerType: "mouse", clientX: cx, clientY: cy, bubbles: true, cancelable: true }));
+    }
+    viewerDrag.x -= lx * 14 * dt;
+    viewerDrag.y -= ly * 14 * dt;
+    viewerEl.dispatchEvent(new PointerEvent("pointermove", { pointerId: 99, pointerType: "mouse", clientX: viewerDrag.x, clientY: viewerDrag.y, bubbles: true, cancelable: true }));
+  } else {
+    endViewerDrag();
+    if (ui.open && !viewer && ly !== 0 && ui.screen !== "flowchart" && ui.screen !== "config") {
+      const sc = document.querySelector(".logscroll, .slotlist");
+      if (sc && sc.scrollHeight > sc.clientHeight) sc.scrollTop += ly * 18 * dt;
+    }
+  }
   for (const i of pressed) {
     const h = padHeld.get(i);
     const dir = i >= 12 && i <= 15;
-    if (!h) { padHeld.set(i, { next: now + (dir ? 250 : 400) }); audio.start(); padKey(PAD[i]); }
-    else if (dir || i === 6) { if (now >= h.next) { h.next = now + (i === 6 ? 250 : 1000 / 12); padKey(PAD[i], true, true); } }
+    const zoomRepeat = viewer && (i === 6 || i === 7);
+    if (!h) { padHeld.set(i, { next: now + (dir ? 250 : zoomRepeat ? 120 : 400) }); audio.start(); padKey(PAD[i]); }
+    else if (dir || i === 6 || zoomRepeat) { if (now >= h.next) { h.next = now + (zoomRepeat ? 60 : i === 6 ? 250 : 1000 / 12); padKey(PAD[i], true, true); } }
   }
   for (const i of [...padHeld.keys()]) if (!pressed.has(i)) { padHeld.delete(i); padKey(PAD[i], false); }
 }

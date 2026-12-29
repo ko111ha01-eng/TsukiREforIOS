@@ -63,7 +63,7 @@ html.touch .t-rows { transform-origin: 960px 720px; transform: translateY(-222px
 /* (the light is added over the page itself: the same change about the same point, from its own corner at (720, 552)) */
 html.touch .t-lumi { transform-origin: 240px -480px; transform: translateY(-48px) scale(.7); }
 /* (the maker's line to the bottom left: the rows now stand where it was, and the title's movie has its own mark at the right) */
-html.touch .t-copy { transform: translate(-790px, 10px); }
+html.touch .t-copy { transform: translate(-794px, 2px); }
 
 /* ---- the system menu's column: rows further apart (ui.js column), each taking a press up to the next ------------------ */
 html.touch .menucol::before { content: ""; position: absolute; left: -24px; right: -10px; top: -21px; bottom: -21px; }
@@ -85,6 +85,15 @@ html.touch .logvoice:active { background-position: -84px 0; }
 html.touch .logvoice::before { content: ""; position: absolute; left: -34px; right: -14px; top: 0; bottom: 0; }
 /* (a line takes a tap over its whole row's height, not only where its letters are) */
 html.touch .logrec.jump { padding: 14px 0; }
+
+/* ---- save management and safe-area polish for iPhone (19.5:9) and iPad Air/Pro (4:3 / 3:2) --------------------------- */
+html.touch .slotlist, html.touch .logscroll { -webkit-overflow-scrolling: touch; }
+html.touch .slotdel { width: 52px; height: 52px; right: 32px; top: 26px; font-size: 28px; line-height: 48px; }
+html.touch .slotdel::before { content: ""; position: absolute; inset: -14px; }
+html.touch .savedata-btn { min-height: 54px; font-size: 24px; }
+html.touch .savedata-btn::before { content: ""; position: absolute; left: -8px; right: -8px; top: -8px; bottom: -8px; }
+html.touch .helpbar { padding-bottom: env(safe-area-inset-bottom, 0px); }
+html.touch.turn #rotate { padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px); box-sizing: border-box; }
 
 /* ---- the gallery: the Music Player's bars take a press above and below ---------------------------------------------- */
 /* the Music Player's titles larger in their wider rows */

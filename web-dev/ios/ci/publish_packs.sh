@@ -15,7 +15,19 @@ fi
 
 have="$(mktemp)"; want="$(mktemp)"
 gh release view "$tag" --json assets --jq '.assets[].name' >"$have"
-python3 -c 'import json, sys; print("\n".join(p["name"] for p in json.load(open(sys.argv[1]))["parts"]))' "$dir/index.json" >"$want"
+python3 -c '
+import json, sys
+idx = json.load(open(sys.argv[1]))
+names, seen = [], set()
+for p in idx["parts"]:
+    if p["name"] not in seen:
+        seen.add(p["name"]); names.append(p["name"])
+for v in idx.get("variants", {}).values():
+    for p in v.get("parts", []):
+        if p["name"] not in seen:
+            seen.add(p["name"]); names.append(p["name"])
+print("\n".join(names))
+' "$dir/index.json" >"$want"
 
 new=()
 while read -r name; do
@@ -23,7 +35,30 @@ while read -r name; do
 done <"$want"
 echo "parts: $(wc -l <"$want" | tr -d ' ') in the index, ${#new[@]} to upload"
 if [ "${#new[@]}" -gt 0 ]; then
-    gh release upload "$tag" "${new[@]}"
+    backoffs=(5 15 30)
+    total="${#new[@]}"
+    idx=0
+    for file in "${new[@]}"; do
+        idx=$((idx + 1))
+        name="$(basename "$file")"
+        uploaded=0
+        for attempt in 1 2 3; do
+            echo "uploading ${idx}/${total}: ${name} (attempt ${attempt}/3)"
+            if gh release upload "$tag" "$file" --clobber; then
+                uploaded=1
+                break
+            fi
+            if [ "$attempt" -lt 3 ]; then
+                wait_s="${backoffs[$((attempt - 1))]}"
+                echo "upload failed for ${name} (attempt ${attempt}/3); retrying in ${wait_s}s" >&2
+                sleep "$wait_s"
+            fi
+        done
+        if [ "$uploaded" != 1 ]; then
+            echo "failed to upload ${name} after 3 attempts" >&2
+            exit 1
+        fi
+    done
 fi
 gh release upload "$tag" "$dir/index.json" --clobber
 

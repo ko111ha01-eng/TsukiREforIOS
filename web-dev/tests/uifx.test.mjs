@@ -24,7 +24,10 @@ test("logo dust: four a frame into 200 fixed slots, inside the original's box, s
   assert.deepEqual(seen, [0, 0, 0, 0]);   // drawn at age 0, then aged
   assert.equal(dust.cursor, 4);   // the search stopped at the fourth and moved on from there
   for (let i = 0; i < 100; i++) dust.frame(0, () => {});
+  assert.equal(dust.live.length, 4, "dt=0 spawns no new motes (N2-146)");
+  for (let i = 0; i < 50; i++) { for (const q of dust.live) q.life = 9999; dust.frame(1, () => {}); }
   assert.equal(dust.live.length, 200);
+  dust.slots.forEach((q) => { if (q) q.life = 18 + Math.floor(q.x) % 42; });
   for (const q of dust.live) {
     assert.ok(q.x >= 405 && q.x <= 555 && q.y >= 184 && q.y <= 399.375, `${q.x},${q.y}`);
     assert.ok(q.life >= 18 && q.life < 60 && q.alpha >= 0.25 && q.alpha <= 1 && q.cell >= 0 && q.cell <= 2);

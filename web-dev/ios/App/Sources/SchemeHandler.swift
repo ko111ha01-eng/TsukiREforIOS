@@ -73,25 +73,50 @@ final class SchemeHandler: NSObject, WKURLSchemeHandler {
 
     // MARK: - Movies in another format
 
-    /// Whether this iPhone plays AV1, which every movie of the game is. VideoToolbox's answer until the page has asked
+    private static let codecLock = NSLock()
+    /// Whether this device plays AV1, which the base movie pack is. VideoToolbox's answer until the page has asked
     /// WebKit itself (bridge.js, mediaCapabilities), whose answer is the one that counts.
-    static var av1Plays = DeviceInfo.hardwareDecode("av01")
-    /// Folders beside assets/movie that may hold the same movies in a format every iPhone decodes. None is published
-    /// yet: they are only made if a device shows AV1 failing (NOTES.md). The page asks for assets/movie/NAME.mp4 either way.
+    private static var _av1Plays = DeviceInfo.supportsAV1
+    static var av1Plays: Bool {
+        get { codecLock.lock(); defer { codecLock.unlock() }; return _av1Plays }
+        set { codecLock.lock(); _av1Plays = newValue; codecLock.unlock() }
+    }
+    /// True when the app should prefer H.264/HEVC fallback movies over AV1.
+    static var preferFallbackMovies: Bool { Config.resolvedMovieCodec != "av1" || !av1Plays }
+    /// Folders beside assets/movie that hold the same movies in a format every iPhone and iPad decodes.
     static let fallbackFolders = ["movie-h264", "movie-hevc"]
+    private let announceLock = NSLock()
     private var announced = Set<String>()
 
-    private func fallbackMovie(_ name: String) -> URL? {
-        guard !SchemeHandler.av1Plays else { return nil }
-        for folder in SchemeHandler.fallbackFolders {
-            let file = assets.appendingPathComponent(folder).appendingPathComponent(name)
-            guard FileManager.default.fileExists(atPath: file.path) else { continue }
-            DispatchQueue.main.async {
-                if self.announced.insert(name).inserted { tlog("serve", "movie \(name): AV1 does not play here, serving \(folder)/\(name)") }
+    private func announceOnce(_ key: String, _ message: String) {
+        announceLock.lock()
+        let isNew = announced.insert(key).inserted
+        announceLock.unlock()
+        if isNew { tlog("serve", message) }
+    }
+
+    private func movieURL(_ name: String) -> URL {
+        let fm = FileManager.default
+        let primaryAV1 = assets.appendingPathComponent("movie").appendingPathComponent(name)
+        if SchemeHandler.preferFallbackMovies {
+            for folder in SchemeHandler.fallbackFolders {
+                let candidate = assets.appendingPathComponent(folder).appendingPathComponent(name)
+                if fm.fileExists(atPath: candidate.path) {
+                    announceOnce("\(folder)/\(name)", "movie \(name): serving \(folder)/\(name) (preferred codec: \(Config.resolvedMovieCodec), AV1 plays: \(SchemeHandler.av1Plays))")
+                    return candidate
+                }
             }
-            return file
+            return primaryAV1
         }
-        return nil
+        if fm.fileExists(atPath: primaryAV1.path) { return primaryAV1 }
+        for folder in SchemeHandler.fallbackFolders {
+            let candidate = assets.appendingPathComponent(folder).appendingPathComponent(name)
+            if fm.fileExists(atPath: candidate.path) {
+                announceOnce("\(folder)/\(name)", "movie \(name): movie/\(name) missing, serving \(folder)/\(name)")
+                return candidate
+            }
+        }
+        return primaryAV1
     }
 
     // MARK: - Files
@@ -115,7 +140,7 @@ final class SchemeHandler: NSObject, WKURLSchemeHandler {
         switch parts[0] {
         case "assets":
             base = assets; rest = parts.dropFirst()
-            if rest.count == 2, rest.first == "movie", let other = fallbackMovie(parts[2]) { return other }
+            if rest.count == 2, rest.first == "movie" { return movieURL(parts[2]) }
         case "__native": base = native; rest = parts.dropFirst()
         default: base = www; rest = parts[...]
         }

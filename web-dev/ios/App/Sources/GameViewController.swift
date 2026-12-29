@@ -396,7 +396,7 @@ final class GameViewController: UIViewController, WKNavigationDelegate, WKUIDele
         tlog("webkit", "the page asked to be loaded again (\(terminations.count) reloads in the last minute); \(DeviceInfo.memorySummary())")
         if terminations.count > 3 {
             tlog("webkit", "not reloading again: it keeps failing")
-            showMessage("The game keeps stopping on this iPhone. Close other apps and open the game again; the debug log says what happened.")
+            showMessage("The game keeps stopping on this \(DeviceInfo.deviceKind). Close other apps and open the game again; the debug log says what happened.")
             return
         }
         webView.evaluateJavaScript("globalThis.appSuspend ? (globalThis.appSuspend(), 'saved') : 'no appSuspend'") { [weak self] result, error in
@@ -426,8 +426,8 @@ final class GameViewController: UIViewController, WKNavigationDelegate, WKUIDele
             self?.resume()
         })
         observers.append(nc.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
-            // The warning often comes shortly before the page's process is ended: make the automatic save now.
-            self?.run("globalThis.appSuspend && (globalThis.appSuspend(), 'saved')", label: "memory warning: appSuspend")
+            // The warning often comes shortly before the page's process is ended: trim caches and make the automatic save now.
+            self?.run("(() => { try { window.__tsukiTrimMemory?.(); } catch (e) {} return globalThis.appSuspend ? (globalThis.appSuspend(), 'saved') : 'no appSuspend'; })()", label: "memory warning: appSuspend")
         })
         observers.append(nc.addObserver(forName: AudioSession.interruptionEnded, object: nil, queue: .main) { [weak self] _ in
             self?.run("globalThis.__tsukiBridge && __tsukiBridge.resumeAudio()", label: "audio resume")
@@ -498,7 +498,7 @@ final class GameViewController: UIViewController, WKNavigationDelegate, WKUIDele
         case "broken": reloadBrokenPage()
         case "no-opus":
             let alert = UIAlertController(title: "No sound on this version of iOS",
-                                          message: "This iPhone's iOS (\(UIDevice.current.systemVersion)) cannot decode Ogg Opus, which all of the game's voices, music and sounds are. The game will play silently. A newer iOS may decode it; the debug log has the details.",
+                                          message: "This \(DeviceInfo.deviceKind)'s iOS (\(UIDevice.current.systemVersion)) cannot decode Ogg Opus, which all of the game's voices, music and sounds are. The game will play silently. A newer iOS may decode it; the debug log has the details.",
                                           preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: "OK", style: .default))
             present(alert, animated: true)

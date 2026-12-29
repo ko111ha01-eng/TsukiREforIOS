@@ -37,16 +37,89 @@ enum DeviceInfo {
 
     /// The models this build is aimed at, by name and chip. Any other model is logged by its identifier alone.
     private static let known: [String: (name: String, chip: String)] = [
-        "iPhone17,3": ("iPhone 16", "A18"),
-        "iPhone17,4": ("iPhone 16 Plus", "A18"),
-        "iPhone17,1": ("iPhone 16 Pro", "A18 Pro"),
-        "iPhone17,2": ("iPhone 16 Pro Max", "A18 Pro"),
-        "iPhone17,5": ("iPhone 16e", "A18"),
-        "iPhone16,1": ("iPhone 15 Pro", "A17 Pro"),
-        "iPhone16,2": ("iPhone 15 Pro Max", "A17 Pro"),
+        // iPhone 11 & SE 2
+        "iPhone12,1": ("iPhone 11", "A13 Bionic"),
+        "iPhone12,3": ("iPhone 11 Pro", "A13 Bionic"),
+        "iPhone12,5": ("iPhone 11 Pro Max", "A13 Bionic"),
+        "iPhone12,8": ("iPhone SE (2nd gen)", "A13 Bionic"),
+        // iPhone 12
+        "iPhone13,1": ("iPhone 12 mini", "A14 Bionic"),
+        "iPhone13,2": ("iPhone 12", "A14 Bionic"),
+        "iPhone13,3": ("iPhone 12 Pro", "A14 Bionic"),
+        "iPhone13,4": ("iPhone 12 Pro Max", "A14 Bionic"),
+        // iPhone 13 & SE 3
+        "iPhone14,2": ("iPhone 13 Pro", "A15 Bionic"),
+        "iPhone14,3": ("iPhone 13 Pro Max", "A15 Bionic"),
+        "iPhone14,4": ("iPhone 13 mini", "A15 Bionic"),
+        "iPhone14,5": ("iPhone 13", "A15 Bionic"),
+        "iPhone14,6": ("iPhone SE (3rd gen)", "A15 Bionic"),
+        // iPhone 14
+        "iPhone14,7": ("iPhone 14", "A15 Bionic"),
+        "iPhone14,8": ("iPhone 14 Plus", "A15 Bionic"),
+        "iPhone15,2": ("iPhone 14 Pro", "A16 Bionic"),
+        "iPhone15,3": ("iPhone 14 Pro Max", "A16 Bionic"),
+        // iPhone 15
         "iPhone15,4": ("iPhone 15", "A16 Bionic"),
         "iPhone15,5": ("iPhone 15 Plus", "A16 Bionic"),
+        "iPhone16,1": ("iPhone 15 Pro", "A17 Pro"),
+        "iPhone16,2": ("iPhone 15 Pro Max", "A17 Pro"),
+        // iPhone 16
+        "iPhone17,1": ("iPhone 16 Pro", "A18 Pro"),
+        "iPhone17,2": ("iPhone 16 Pro Max", "A18 Pro"),
+        "iPhone17,3": ("iPhone 16", "A18"),
+        "iPhone17,4": ("iPhone 16 Plus", "A18"),
+        "iPhone17,5": ("iPhone 16e", "A18"),
+        // iPhone 17 & Air
+        "iPhone18,1": ("iPhone 17 Pro", "A19 Pro"),
+        "iPhone18,2": ("iPhone 17 Pro Max", "A19 Pro"),
+        "iPhone18,3": ("iPhone 17", "A19"),
+        "iPhone18,4": ("iPhone Air", "A19 Pro"),
+        "iPhone18,5": ("iPhone 17e", "A19"),
+        // iPad
+        "iPad12,1": ("iPad (9th gen)", "A13 Bionic"),
+        "iPad12,2": ("iPad (9th gen)", "A13 Bionic"),
+        "iPad13,18": ("iPad (10th gen)", "A14 Bionic"),
+        "iPad13,19": ("iPad (10th gen)", "A14 Bionic"),
+        "iPad15,7": ("iPad (11th gen)", "A16"),
+        "iPad15,8": ("iPad (11th gen)", "A16"),
+        // iPad mini
+        "iPad14,1": ("iPad mini (6th gen)", "A15 Bionic"),
+        "iPad14,2": ("iPad mini (6th gen)", "A15 Bionic"),
+        "iPad16,1": ("iPad mini (7th gen)", "A17 Pro"),
+        "iPad16,2": ("iPad mini (7th gen)", "A17 Pro"),
+        // iPad Air
+        "iPad13,1": ("iPad Air (4th gen)", "A14 Bionic"),
+        "iPad13,2": ("iPad Air (4th gen)", "A14 Bionic"),
+        "iPad13,16": ("iPad Air (5th gen)", "M1"),
+        "iPad13,17": ("iPad Air (5th gen)", "M1"),
+        "iPad14,8": ("iPad Air 11-inch (M2)", "M2"),
+        "iPad14,9": ("iPad Air 11-inch (M2)", "M2"),
+        "iPad14,10": ("iPad Air 13-inch (M2)", "M2"),
+        "iPad14,11": ("iPad Air 13-inch (M2)", "M2"),
+        "iPad15,3": ("iPad Air 11-inch (M3)", "M3"),
+        "iPad15,4": ("iPad Air 11-inch (M3)", "M3"),
+        "iPad15,5": ("iPad Air 13-inch (M3)", "M3"),
+        "iPad15,6": ("iPad Air 13-inch (M3)", "M3"),
+        // iPad Pro
+        "iPad13,4": ("iPad Pro 11-inch (M1)", "M1"),
+        "iPad13,5": ("iPad Pro 11-inch (M1)", "M1"),
+        "iPad13,6": ("iPad Pro 11-inch (M1)", "M1"),
+        "iPad13,7": ("iPad Pro 11-inch (M1)", "M1"),
+        "iPad13,8": ("iPad Pro 12.9-inch (M1)", "M1"),
+        "iPad13,9": ("iPad Pro 12.9-inch (M1)", "M1"),
+        "iPad13,10": ("iPad Pro 12.9-inch (M1)", "M1"),
+        "iPad13,11": ("iPad Pro 12.9-inch (M1)", "M1"),
+        "iPad14,3": ("iPad Pro 11-inch (M2)", "M2"),
+        "iPad14,4": ("iPad Pro 11-inch (M2)", "M2"),
+        "iPad14,5": ("iPad Pro 12.9-inch (M2)", "M2"),
+        "iPad14,6": ("iPad Pro 12.9-inch (M2)", "M2"),
+        "iPad16,3": ("iPad Pro 11-inch (M4)", "M4"),
+        "iPad16,4": ("iPad Pro 11-inch (M4)", "M4"),
+        "iPad16,5": ("iPad Pro 13-inch (M4)", "M4"),
+        "iPad16,6": ("iPad Pro 13-inch (M4)", "M4"),
     ]
+    static var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+    static var deviceKind: String { isPad ? "iPad" : "iPhone" }
     static var modelName: String { known[modelIdentifier]?.name ?? modelIdentifier }
     static var chipName: String {
         if isSimulator { return "simulator on \(sysctlString("machdep.cpu.brand_string") ?? "a Mac")" }
@@ -57,6 +130,7 @@ enum DeviceInfo {
         s.utf8.reduce(CMVideoCodecType(0)) { ($0 << 8) | CMVideoCodecType($1) }
     }
     static func hardwareDecode(_ code: String) -> Bool { VTIsHardwareDecodeSupported(fourCC(code)) }
+    static var supportsAV1: Bool { hardwareDecode("av01") }
 
     /// Bytes this app may still take before iOS ends it, and what it holds now. (The page lives in WebKit's own content
     /// process, whose memory is not in these numbers; these are the shell's.)
@@ -94,6 +168,7 @@ enum DeviceInfo {
             "commit": Config.gitCommit,
             "bundleID": Config.bundleID,
             "simulator": isSimulator,
+            "isPad": isPad,
             "system": "\(UIDevice.current.systemName) \(v.majorVersion).\(v.minorVersion).\(v.patchVersion)",
             "systemBuild": sysctlString("kern.osversion") ?? "",
             "model": modelIdentifier,
@@ -109,9 +184,10 @@ enum DeviceInfo {
             "maxFPS": screen.maximumFramesPerSecond,
             "lowPowerMode": p.isLowPowerModeEnabled,
             "thermalState": p.thermalState.rawValue,
-            "hardwareDecodeAV1": hardwareDecode("av01"),
+            "hardwareDecodeAV1": supportsAV1,
             "hardwareDecodeHEVC": hardwareDecode("hvc1"),
             "hardwareDecodeH264": hardwareDecode("avc1"),
+            "preferredMovieCodec": Config.resolvedMovieCodec,
             "locale": Locale.current.identifier,
         ]
         if let free = freeDisk() { d["freeDiskMB"] = Int(free / 1_048_576) }

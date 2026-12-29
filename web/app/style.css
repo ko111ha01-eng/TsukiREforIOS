@@ -90,6 +90,8 @@ html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
 .choice .ch.on { opacity: 1; }
 .choice-glow { position: absolute; left: 0; top: 0; color: rgb(112 255 255); mix-blend-mode: plus-lighter; opacity: 0; text-shadow: none; pointer-events: none; filter: blur(4.27px); -webkit-text-stroke: 2.6px currentColor; }
 .choice-glow.taken { color: rgb(192 255 255); }
+.choice.untaken { text-shadow: none; }
+.choice.untaken > :not(.choice-glow) { visibility: hidden; }
 .fx-add { mix-blend-mode: plus-lighter; }
 .stretch { background-size: 100% 100%; }
 .flare-tint { filter: url("#tint-flare"); }
@@ -163,11 +165,13 @@ html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
 @keyframes slotflash { from { opacity: var(--a, 1); } to { opacity: 0; } }
 /* The save screen's level (native 0xf1f440): 0x4f240 draws each piece at it, so the pieces take it one by one and not the page as a layer. */
 .savefx .savea, .savefx .slotbg, .savefx .slot img, .savefx .slotdigits .sp, .savefx .slottitle, .savefx .slotscene, .savefx .slotnone,
-.savefx .saveinfo .sp, .savefx .savenote, .savefx .scrollbar, .savefx .helpbar .hint, .savefx .slotlabel, .savefx .slotauto, .savefx .slotempty { opacity: var(--a, 1); }
+.savefx .saveinfo .sp, .savefx .savenote, .savefx .scrollbar, .savefx .helpbar .hint, .savefx .slotlabel, .savefx .slotauto, .savefx .slotempty, .savefx .slotdel { opacity: var(--a, 1); }
 .savefx .helpbar { background: rgba(1, 60, 101, calc(.5 * var(--a, 1))); }
 /* Closing, the list is emptied first (0x50fc0 state 5): the rows' pictures and text and the panel go at once, the empty row windows fade. */
 .savefx.save-out .slot img, .savefx.save-out .slotdigits, .savefx.save-out .slottitle, .savefx.save-out .slotscene, .savefx.save-out .saveinfo, .savefx.save-out .slotnone,
-.savefx.save-out .slotlabel, .savefx.save-out .slotauto, .savefx.save-out .slotempty { visibility: hidden; }
+.savefx.save-out .slotlabel, .savefx.save-out .slotauto, .savefx.save-out .slotempty, .savefx.save-out .slotdel { visibility: hidden; }
+.slotdel { position: absolute; right: 24px; top: 22px; width: 38px; height: 38px; padding: 0; border: 1px solid rgba(18, 34, 51, .35); border-radius: 6px; background: rgba(255, 255, 255, .45); color: #123; font: 600 22px/34px system-ui, sans-serif; cursor: pointer; outline: none; z-index: 2; transition: background .12s, color .12s, border-color .12s; }
+.slotdel:hover, .slotdel:focus-visible { background: rgba(200, 48, 60, .9); border-color: rgba(140, 20, 30, .9); color: #fff; }
 /* A row's name (ui.js savesScreen): the slot's number or "Quick save" at the right of its chapter title, where an automatic save shows the game's own label (saveauto);
    an empty slot says so. */
 .slotlabel { position: absolute; left: 656px; top: 127px; width: 228px; text-align: right; font: 600 24px/28px var(--gallery-font), system-ui, sans-serif; letter-spacing: 1px; color: #123; white-space: nowrap; pointer-events: none; }
@@ -360,7 +364,9 @@ div.fc-node { pointer-events: none; cursor: default; }
 /* The balloons' click mark (DISP_PARTS_JA/pageBreak_ciel_a: 59 cells of 43 x 46, a cell every two frames). */
 #click-mark.ciel { width: 46.44px; height: 49.68px; margin: 1.2px 0 0 6px; opacity: 1; background-image: url("/assets/ui/DISP_PARTS_JA/pageBreak_ciel_a-1920x1080.webp"); background-size: 2739.96px 49.68px; animation: markciel calc(118s / 60) steps(59) infinite, markin calc(10s / 60) linear; }
 @keyframes markciel { from { background-position: 0 0; } to { background-position: -2739.96px 0; } }
-.in-log #text, .in-log #panel, .in-log #panel2, .in-log #click-mark, .in-log #note { visibility: hidden; }
+.in-log #text, .in-log #panel, .in-log #panel2, .in-log #click-mark, .in-log #note, .in-log #choices { visibility: hidden; }
+.savedata-btn { position: absolute; box-sizing: border-box; padding: 0 24px; font: 600 22px var(--gallery-font), system-ui, sans-serif; letter-spacing: 1px; color: #fff; border: 1px solid rgba(232, 241, 251, .7); border-radius: 6px; background: rgba(30, 60, 120, .55); cursor: pointer; outline: none; white-space: nowrap; }
+.savedata-btn:hover, .savedata-btn.sel, .savedata-btn:focus-visible { background: rgba(70, 150, 240, .85); border-color: #bff; box-shadow: 0 0 10px rgba(120, 220, 255, .9); color: #fff; }
 /* The engine's notices (popup_ja: 416 x 56 cells), at (0, 32) of 640 x 448. Task 0xe at priority 82 (0x3b4b0): over the scene and the
    covers, under the system menu's background (83), the menu (84) and the mode panel (85): under #ui and .modepanel (N2-131). */
 #popup { position: absolute; left: 0; top: 77px; width: 416px; height: 56px; display: none; pointer-events: none; transform-origin: 0 0; background: url("/assets/ui/DISP_PARTS_JA/popup_ja.webp") no-repeat; }

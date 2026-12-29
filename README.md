@@ -1,8 +1,8 @@
-# TsukiREbuild for iPhone
+# TsukiREbuild for iPhone & iPad
 
-The Tsukihime remake, *Tsukihime -A piece of blue glass moon-*, as an iPhone app. It is [TsukiREbuild](https://github.com/waifwu/TsukiREbuild), the game's engine rewritten in JavaScript and WebGL2 and playing the game's own scripts, pictures, voices, music and movies, inside a thin native shell. The app is for sideloading with a free Apple ID; it is not on the App Store. It needs iOS 18 or newer and plays in landscape, by touch.
+The Tsukihime remake, *Tsukihime -A piece of blue glass moon-*, as a universal iPhone and iPad app. It is [TsukiREbuild](https://github.com/waifwu/TsukiREbuild), the game's engine rewritten in JavaScript and WebGL2 and playing the game's own scripts, pictures, voices, music and movies, inside a thin native shell. The app is for sideloading with a free Apple ID; it is not on the App Store. It needs iOS or iPadOS 18 or newer and plays in landscape, by touch.
 
-**[⬇ Download Tsukihime-unsigned.ipa](https://github.com/SEMSEM66/TREIOS/releases/download/ios-latest/Tsukihime-unsigned.ipa)** (10 MB) · [the release it comes from](https://github.com/SEMSEM66/TREIOS/releases/tag/ios-latest)
+**[⬇ Download Tsukihime-unsigned.ipa](https://github.com/phantasmoon66/TsukiREforIOS/releases/download/ios-latest/Tsukihime-unsigned.ipa)** (10 MB) · [the release it comes from](https://github.com/phantasmoon66/TsukiREforIOS/releases/tag/ios-latest)
 
 > An unofficial, non-commercial fan project, not affiliated with TYPE-MOON or Aniplex. Please support the official release.
 
@@ -86,7 +86,7 @@ Rewinding (and the log's Quick Jump) goes back up to 800 points in the current s
 
 ### Movies
 
-The 45 movies are MP4 files with AV1 video, made from the game's H.264, and the game's own AAC sound. An iPhone 16 decodes AV1 in hardware. An iPhone that has no AV1 decoder cannot play them: there the app passes each movie over and the story goes on, and no other version of the movies has been made. The compat probe (below) says which it is before anything is downloaded.
+The 45 source movies are MP4 files with AV1 video and the game's own AAC sound (`titlebg1`–`titlebg4` are video-only). iPhone 15 Pro / 16 / 17 and M3+ iPads decode AV1 in hardware. Older iPhones (11–15, SE 2–3) and iPads (iPad 9th–11th gen, iPad mini 6, iPad Air 4/5/M2, iPad Pro M1/M2) do not have AV1 hardware decode, so the app automatically downloads and plays hardware-decodable 1080p H.264 versions instead. You can also override the choice (**Auto**, **H.264**, or **AV1**) with the **Movies** button on the download screen. The compat probe (below) reports which decoder path your device uses before anything is downloaded.
 
 The two opening songs cannot be passed the first time they play; after that a tap asks "Skip opening animation?", in the gallery too. The end credits ask "Skip Outro?" every time. The prologue asks "Skip intro video?" on its first showing and passes without asking after that. Each question starts on No and holds the movie while it is up. The system menu does not open over a movie.
 
@@ -98,9 +98,9 @@ After a bad end the game offers its "Teach Me, Ciel-Sensei!" episode: a card, th
 
 The app keeps its own log: the exact iOS version, model and chip, the page's errors, memory warnings, the download, and every time iOS ended the page. With a report of a problem, the log says most of what is needed.
 
-- **Debug menu**: tap twice with three fingers, or shake the phone. It has the log (view, copy, share), the compat probe, the game files screen (change the source, fetch updated files, delete them) and a reload.
-- **Files app**: **On My iPhone > Tsukihime > Logs** holds `debug.log`, the one before it, and `probe-result.json`.
-- **Compat probe**: measures what this iPhone does with everything the game needs (pictures, sound, AV1 movies, storage, fonts). The download screen has a button for it, so it runs before any files are downloaded, and **Share the results** sends them anywhere the share sheet reaches.
+- **Debug menu**: tap twice with three fingers, or shake the device. It has the log (view, copy, share), the compat probe, the game files screen (change the source, switch movie format, fetch updated files, delete them) and a reload.
+- **Files app**: **On My iPhone / On My iPad > Tsukihime > Logs** holds `debug.log`, the one before it, and `probe-result.json`.
+- **Compat probe**: measures what this device does with everything the game needs (pictures, sound, AV1/H.264 movies, storage, fonts). The download screen has a button for it, so it runs before any files are downloaded, and **Share the results** sends them anywhere the share sheet reaches.
 
 ## How far it has been tested
 
@@ -120,7 +120,7 @@ The app keeps its own log: the exact iOS version, model and chip, the page's err
 | `web-dev/tools/` | `build_ios_packs.py` cuts `web/assets` into the packs the app downloads. `check_assets.py`, with `needed.py` and `build_packs.py`, says whether `web/assets` is complete. `build_animations.py` is upstream's exporter of the motion tracks, kept because a test reads it. |
 | `.github/workflows/ios.yml` | Tests, builds and publishes all of it. |
 
-GitHub Actions builds the app, with no Mac and no signing. A push to the `ios` branch runs the engine tests and the asset check, cuts the asset packs, builds the app and runs it in the simulators, and leaves the unsigned IPA and the packs on the release [`ios-latest`](https://github.com/SEMSEM66/TREIOS/releases/tag/ios-latest).
+GitHub Actions builds the app, with no Mac and no signing. A push to the `main` or `ios` branch runs the engine tests and the asset check, cuts the asset packs, builds the app and runs it in the simulators, and leaves the unsigned IPA and the packs on the release [`ios-latest`](https://github.com/phantasmoon66/TsukiREforIOS/releases/tag/ios-latest).
 
 The tests need Node.js and no packages: `node --test web-dev/tests/*.test.mjs`. The asset check: `python3 web-dev/ios/ci/check_assets_repo.py`.
 

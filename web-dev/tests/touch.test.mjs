@@ -295,12 +295,12 @@ test("on the story a swipe down brings the control panel, a swipe up the log (or
   r.advance(1000); r.calls.length = 0;
   swipeBy(r, 0, -TOUCH.swipe - 5);
   assert.deepEqual(r.calls.filter((c) => c !== "start"), ["log"]);
-  // at a choice there is no log, but the panel still comes
+  // at a choice backlog is allowed (#156), and the panel still comes
   r.advance(1000); r.calls.length = 0; r.choosing = true;
   swipeBy(r, 0, -TOUCH.swipe - 5);
   r.advance(1000);
   swipeBy(r, 0, TOUCH.swipe + 5);
-  assert.deepEqual(r.calls.filter((c) => c !== "start"), ["panel true"]);
+  assert.deepEqual(r.calls.filter((c) => c !== "start"), ["log", "panel true"]);
   // sideways is nothing; neither is a swipe over a screen, or during a movie
   r.advance(1000); r.calls.length = 0; r.choosing = false; r.ui.panelOpen = false;
   swipeBy(r, TOUCH.swipe + 5, 0);

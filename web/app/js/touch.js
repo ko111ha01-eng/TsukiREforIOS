@@ -340,7 +340,7 @@ export function installTouch({ win = window, doc = document } = {}) {
     const { ui, act } = touch;
     if (dir === "down") { if (!ui.panelOpen && ui.env.canPanel()) { ui.openPanel(true); touch.learned(); } }
     else if (dir === "up") {
-      if (ui.panelOpen) { ui.sound(2); ui.closePanel(); } else if (story() && !act.choosing()) act.log();
+      if (ui.panelOpen) { ui.sound(2); ui.closePanel(); } else if (story()) act.log();
     }
   };
   win.addEventListener("pointerdown", (e) => {

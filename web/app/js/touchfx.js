@@ -34,15 +34,22 @@ export class TouchFx {
   frame(now) {
     const ctx = this.ctx;
     ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
-    this.rings = this.rings.filter((r) => rippleAt((now - r.start) / 1000));
+    // N2-164: clamp elapsed time so a press right before an rAF frame timestamp never drops its ring.
+    const elapsed = (r) => Math.max(0, (now - r.start) / 1000);
+    this.rings = this.rings.filter((r) => rippleAt(elapsed(r)));
     for (const r of this.rings) {
-      const s = rippleAt((now - r.start) / 1000);
+      const s = rippleAt(elapsed(r));
       if (s.radius <= 0) continue;
-      // The fan's colours run from the clear centre to the rim, so the disc is a gradient out to a white edge.
+      // N2-147: native SrcAlpha/OneMinusSrcAlpha interpolates unpremultiplied from (0,0,0,0) to (1,1,1,0.5),
+      // giving source (r, r, r, 0.5*r) at radius fraction r (added light 0.5*r^2*alpha).
+      // Multi-stop samples match both premultiplied and unpremultiplied Canvas2D interpolators.
       const g = ctx.createRadialGradient(r.x, r.y, 0, r.x, r.y, s.radius);
       const [cr, cg, cb, ca] = RIPPLE.rim;
-      g.addColorStop(0, `rgba(${cr},${cg},${cb},0)`);
-      g.addColorStop(1, `rgba(${cr},${cg},${cb},${ca})`);
+      const stops = 8;
+      for (let i = 0; i <= stops; i++) {
+        const u = i / stops;
+        g.addColorStop(u, `rgba(${Math.round(cr * u)},${Math.round(cg * u)},${Math.round(cb * u)},${(ca * u).toFixed(4)})`);
+      }
       ctx.globalAlpha = s.alpha;
       ctx.fillStyle = g;
       ctx.beginPath();

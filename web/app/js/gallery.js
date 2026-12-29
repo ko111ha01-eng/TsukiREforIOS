@@ -14,7 +14,7 @@ const TITLES = { cg: "cg_title", music: "music_title", movie: "movie_title", end
 // Native 0xAF78: a 6-column grid at x 392 + 240c, y 109 + 139r; thumbnails are atlas cells (154 x 87) at 1.5x.
 const GRID = { x: 392, y: 109, dx: 240, dy: 139, columns: 6, rows: 6 };
 const THUMB = { w: 231, h: 130, atlasW: 5544 * 1.5, atlasH: 4840 * 1.5, cellW: 154 * 1.5, cellH: 88 * 1.5, perRow: 36 };
-const MUSIC = { x: 437, top: 154.4, pitch: 59.1, rows: 15, sliderX0: 1401, sliderX1: 1784, posY: 434, volY: 802 };
+const MUSIC = { x: 437, top: 154.4, pitch: 59, rows: 15, sliderX0: 1376, sliderX1: 1740, posY: 424, volY: 792, posKnobY: 400, volKnobY: 768, barX: 1392 };
 // The panel's buttons (0x1b7d8: the button list 0x469ac0, ids 0x181-0x186) are 88 x 80 cells of music_controlbtn,
 // top-left at these places; button k's art is at x 8 + 96 k, its normal row at y 8 and its selected row at y 96.
 // Play, Pause and Repeat when on get a sprite of the row at y 184 over them (+0x90 / +0x98 / +0xa0, z 570, shown by
@@ -74,6 +74,16 @@ export function cgScrollTarget(row, prevRow, scroll, rows) {
   else if (prevRow > row && y < CG_GRID.high) to = row === 0 ? 0 : (row - 1) * 139 + 69.5;
   return to === null ? null : Math.min(cgScrollMax(rows), Math.max(0, to));
 }
+// Rebuilt grid scroll (0xae8c -> 0x9970, N2-184): round saved magnitude up to a whole pixel (ceil(|s| + 0.001)),
+// truncate down to a whole multiple of 139 px, then shift row by row so the cursor sprite (y 103 + 139 r - s) lies in 109..804.
+export function cgRebuildScroll(saved, row, rows) {
+  const max = cgScrollMax(rows);
+  const mag = Math.ceil(Math.abs(saved) + 0.001);
+  let s = Math.floor((mag + 0.001) / GRID.dy) * GRID.dy;
+  while (103 + GRID.dy * row - s < 109 && s > 0) s -= GRID.dy;
+  while (103 + GRID.dy * row - s > 804 && s < max) s += GRID.dy;
+  return Math.min(max, Math.max(0, s));
+}
 // The lists' scroll bar (the scroll-bar widget 0x276b0, made by the CG grid 0xaf78 and the Music list 0x1a1a4):
 // DISP_PARTS_JA scroll_bar whole (16 x 888) top-left at (1847, 105) and the unlit cell of scroll_slider ((48, 24),
 // 32 x 288) top-left at x 1839, y 99 + 610 x value / max (0x2788c, every frame); both hidden when the list cannot
@@ -119,6 +129,7 @@ export function viewerReturn(lists, opened, last) {
 
 // The music falls at 3.33 a frame from where it is (0x9c9b0): 100 takes half a second.
 export function fadeMusicOut(audio) {
+  if (typeof audio.fadeBGMRate === "function") { audio.fadeBGMRate(100 / 30); return; }
   const level = audio.bgm?.lv && audio.ctx ? audio.bgm.lv.at(audio.ctx.currentTime) : 0;
   audio.stopBGM(level * 5);
 }
@@ -140,6 +151,8 @@ export class GuideFx {
   }
   show(fade = 0.5, hold = 2) { this.fadeIn(fade); this.hold = hold; this.pending = null; }
   to(kind, fade = 0.5) {
+    // 0x5c94-0x5ca8 (N2-174): while a pending kind change is going out, store the latest kind without reversing early.
+    if (this.pending !== null) { if (kind >= 0) this.pending = kind; return; }
     if (this.shown && kind >= 0 && kind !== this.kind) { this.hide(fade); this.pending = kind; return; }
     if (kind >= 0) this.kind = kind;
     this.pending = null;
@@ -180,6 +193,22 @@ export function musicListKey(sel, key, fresh, count) {
   if (key === "ArrowLeft") return { column: true };
   if (key === "ArrowRight") return { panel: true };
   return null;
+}
+// Music list scroll target (0x1b2f0, N2-68): down past y > 940 scrolls to (sel - 13) * 59, up past y < 232 to (sel - 1) * 59 (clamped 0..4720 for 95 rows).
+export function musicScrollTarget(sel, scrollPx, count, rows = MUSIC.rows, pitch = MUSIC.pitch, top = MUSIC.top) {
+  const max = Math.max(0, (count - rows) * pitch);
+  const y = top + sel * pitch - scrollPx;
+  let to = null;
+  if (y > 940) to = (sel - (rows - 2)) * pitch;
+  else if (y < 232) to = (sel - 1) * pitch;
+  return to === null ? null : Math.min(max, Math.max(0, to));
+}
+// Music list background scroll offset (0x1b134-0x1b19c): slides out over first 200 px, holds in the middle, then slides out bottom over the last 255 px.
+export function musicBgOffset(scrollPx, maxScroll = 4720) {
+  const f = -scrollPx;
+  if (f > -200) return f;
+  if (maxScroll <= 455 || f >= -maxScroll + 255) return -200;
+  return f + maxScroll - 455 - 326;
 }
 // The panel: play, pause, stop, repeat on the top row, prev and next below. Left from play or prev goes back to the
 // list; Up from the bottom row goes to the button above (prev to pause, next to stop); Down goes to the bottom row and
@@ -272,6 +301,8 @@ export class Jukebox {
     this.audio = audio;
     this.state = "stopped";   // "loading", "playing", "paused"
     this.offset = 0;
+    this.elapsed = 0;         // cumulative playback seconds across loops (0x9ca70, N2-70)
+    this.segStart = 0;
     this.fade = null;
     this.track = null;
   }
@@ -295,7 +326,7 @@ export class Jukebox {
   async play(track) {
     this.release();
     this.fade = null;
-    this.track = track; this.offset = 0; this.state = "loading"; this.buf = null;
+    this.track = track; this.offset = 0; this.elapsed = 0; this.segStart = 0; this.state = "loading"; this.buf = null;
     const ctx = this.ready();
     if (!ctx) { this.state = "stopped"; return; }
     const token = (this.token = {});
@@ -312,7 +343,7 @@ export class Jukebox {
     if (session.repeat) { [s.loopStart, s.loopEnd] = this.loopPoints(); s.loop = true; }
     s.connect(this.gain);
     s.start(0, Math.min(offset, this.buf.duration - 0.05));
-    this.src = s; this.startedAt = ctx.currentTime - offset; this.state = "playing";
+    this.src = s; this.startedAt = ctx.currentTime - offset; this.segStart = ctx.currentTime; this.state = "playing";
     s.onended = () => { if (this.src === s) this.finish(); };
   }
   position() {
@@ -321,12 +352,16 @@ export class Jukebox {
     if (this.src.loop) { const [a, b] = this.loopPoints(); if (t > b) t = a + (t - a) % (b - a); }
     return t;
   }
-  // Each frame (0x1d314): the fade starts once the position passes its point, and the track ends with it.
+  totalPosition() {
+    if (this.state !== "playing" || !this.src) return this.elapsed;
+    return this.elapsed + Math.max(0, this.audio.ctx.currentTime - this.segStart);
+  }
+  // Each frame (0x1d314): the fade starts once the cumulative position passes its point, and the track ends with it.
   update() {
     const ctx = this.audio.ctx;
     if (!ctx || !this.track) return;
     if (this.fade) { if (ctx.currentTime >= this.fade.end) this.finish(); return; }
-    if (this.state === "playing" && !session.repeat && this.position() * 1000 > musicFadeAt(this.track)) this.startFade();
+    if (this.state === "playing" && !session.repeat && this.totalPosition() * 1000 > musicFadeAt(this.track)) this.startFade();
   }
   startFade() {
     const ctx = this.audio.ctx, g = this.gain.gain, t0 = ctx.currentTime, from = this.level();
@@ -341,14 +376,15 @@ export class Jukebox {
     const end = Math.min(this.buf.duration, this.track.loopEnd / 48000 || this.buf.duration);
     const t = Math.max(0, Math.min(end - 0.05, f * end));
     if (this.fade) { this.gain.gain.cancelScheduledValues(0); this.gain.gain.value = this.gainAt(this.level()); this.fade = null; }
+    this.elapsed = t;
     if (this.state === "playing") { this.release(); this.start(t); } else this.offset = t;
   }
-  pause() { if (this.state === "playing") { this.offset = this.position(); this.release(); this.state = "paused"; } }
+  pause() { if (this.state === "playing") { this.elapsed = this.totalPosition(); this.offset = this.position(); this.release(); this.state = "paused"; } }
   resume() { if (this.state === "paused" && this.buf) this.start(this.offset); }
   toggle() { if (this.state === "playing") this.pause(); else this.resume(); }
   // The end of a track, or Stop (0x1dc40): the panel clears.
   finish() {
-    this.token = null; this.release(); this.state = "stopped"; this.offset = 0;
+    this.token = null; this.release(); this.state = "stopped"; this.offset = 0; this.elapsed = 0; this.segStart = 0;
     if (this.fade && this.gain) { this.gain.gain.cancelScheduledValues(0); this.gain.gain.value = this.gainAt(this.level()); }
     this.fade = null;
     if (this.onEnd) this.onEnd();
@@ -356,7 +392,7 @@ export class Jukebox {
   stop() { const end = this.onEnd; this.onEnd = null; this.finish(); this.onEnd = end; }
   setRepeat(on) {
     session.repeat = on;
-    if (this.state === "playing" && !this.fade) { const t = this.position(); this.release(); this.start(t); }
+    if (this.state === "playing" && !this.fade) { const t = this.position(); this.elapsed = this.totalPosition(); this.release(); this.start(t); }
   }
   setVolume(v) {
     session.volume = Math.max(0, Math.min(1, v));
@@ -490,7 +526,7 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
   const line = sprite(P, "gallerycursor_line", 80, 0, 304, 56, 0, 0, "gl-cursorline");
   const star = sprite(P, "systemcursor_light", 0, 0, 528, 240);
   const cursorFx = { row: -1, stretch: 1, from: 1, to: 0.4, t: 0 };
-  page.append(line, star);
+  const restartCursor = () => Object.assign(cursorFx, { row: menuSel, stretch: 0, from: 1, to: 0.4, t: 0 });
 
   // The pointer's rule, as ui.add has it: what is under a moving pointer takes the cursor (a pointer at rest, with the page
   // moving under it, and a touch do not).
@@ -499,6 +535,8 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
   const jukebox = new Jukebox(vm.audio);
   let section = ITEMS.includes(start) && start !== "flowchart" && start !== "title" ? start : "cg";
   let menuSel = ITEMS.indexOf(section), focus = "menu", view = null, overlay = null;
+  let sectionsOpened = 0;   // tracks whether a section is being built inside the gallery (N2-170)
+  let pendingSelect = opts.select !== undefined && opts.select !== null ? opts.select : null;
   // The title's music plays on in the gallery (nothing in 0x4210 / 0x42d0 stops it); coming back from a replay
   // (0x47a90) or the flowchart (0x7624, unless to the Music Player) starts it again; it is no restart when it plays.
   if (section !== "music") env.titleMusic?.();
@@ -521,14 +559,18 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
     pointed(b, () => {
       if (overlay || !ready() || (focus === "menu" && menuSel === k)) return;
       ui.sound(0);
+      const returning = focus !== "menu";
       if (focus !== "menu") { focus = "menu"; view?.focus(false); }
       menuSel = k;
+      if (returning) restartCursor();
       draw();
     });
     b.addEventListener("click", (e) => { e.stopPropagation(); if (!overlay && ready()) { ui.sound(1); menuSel = k; choose(true); } });
     page.append(b);
     return b;
   });
+  // N2-175: draw cursor line and light above row buttons (native depth 240 < 250).
+  page.append(line, star);
 
   // The column's pieces (native 0x6124, set by 0x6bbc through each piece's +0xb8) come in together from 0 to 1 over half
   // a second, eased in (0x6934: 0x26720(tween, 2, 0), 0x26894(0, 1, 0.5)), with the open section's header (0x5c4c) and
@@ -539,14 +581,24 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
   const column = [innerBg, underline, menuWindow, line, ...labels];
   const colFx = fadeIn();
   let leaving = null, secFx = null, switching = null, pulse = 1;
-  const ready = () => colFx.done && !leaving && !switching;
+  // N2-61: returning from the flowchart waits for its 0.5 s fade before building the section header, grid cascade, and help band.
+  let waitGhost = opts.ghost ? fadeOut() : null;
+  const ready = () => !waitGhost && colFx.done && !leaving && !switching && (!secFx || secFx.done);
   function fade() {
-    const a = leaving ? leaving.tw.value : colFx.value, s = a * (switching ? switching.tw.value : secFx ? secFx.value : 1);
+    const a = leaving ? leaving.tw.value : colFx.value;
+    const secA = switching ? switching.tw.value : secFx ? secFx.value : 1;
+    const s = a * secA;
     for (const e of column) e.style.opacity = String(a);
     star.style.opacity = String(a * pulse);
     titleArt.style.opacity = String(s);
-    // a view that brings its own pieces in (view.ownFade) takes only the going-out on the whole content
-    content.style.opacity = String(view?.ownFade ? (leaving ? leaving.tw.value : 1) * (switching ? switching.tw.value : 1) : s);
+    // A view with setAlpha (Ending List, N2-194) fades its cards and buttons individually over an opaque content wrapper.
+    if (view?.setAlpha) {
+      content.style.opacity = "1";
+      view.setAlpha(s);
+    } else {
+      // a view that brings its own pieces in (view.ownFade) takes only the going-out on the whole content
+      content.style.opacity = String(view?.ownFade ? (leaving ? leaving.tw.value : 1) * (switching ? switching.tw.value : 1) : s);
+    }
     page.style.pointerEvents = ready() ? "" : "none";
   }
   // Leaving for the title: the open section goes out with the column (its close, as for the flowchart, stops the Music
@@ -575,7 +627,14 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
     });
   }
   animate((dt) => {
+    const wasColDone = colFx.done;
     if (leaving) leaving.tw.step(dt); else colFx.step(dt);
+    // N2-177: restart the column cursor light to 1.0 when the column finishes fading in.
+    if (!leaving && !wasColDone && colFx.done) Object.assign(cursorFx, { from: 1, to: 0.4, t: 0 });
+    if (waitGhost) {
+      waitGhost.step(dt);
+      if (waitGhost.done) { waitGhost = null; show(section, false, true); }
+    }
     if (switching) {
       switching.tw.step(dt);
       if (switching.tw.done) { const s = switching; switching = null; s.then(); open(s.id, s.enter); }
@@ -595,7 +654,7 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
     render();
     line.style.top = `${192 + ROW * menuSel}px`;
     star.style.top = `${96 + ROW * menuSel}px`;
-    if (cursorFx.row !== menuSel) Object.assign(cursorFx, { row: menuSel, stretch: 0, from: 1, to: 0.4, t: 0 });
+    if (cursorFx.row !== menuSel) restartCursor();
     line.style.visibility = star.style.visibility = focus === "menu" ? "visible" : "hidden";
   }
 
@@ -624,11 +683,17 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
   function open(id, enter, fadeSection = true) {
     section = id;
     session.section = id;
+    sectionsOpened++;
+    const selOpt = id === "ending" ? pendingSelect : null;
+    pendingSelect = null;
     titleArt.textContent = "";
-    titleArt.append(sprite(P, TITLES[id], 64, 3, 720, 80));
+    // N2-183: section title header sits at (64, 0).
+    titleArt.append(sprite(P, TITLES[id], 64, 0, 720, 80));
     content.textContent = "";
-    view = { cg: cgView, music: musicView, movie: movieView, ending: endingView }[id]();
-    focus = enter && view.size() ? "content" : "menu";
+    view = { cg: cgView, music: musicView, movie: movieView, ending: endingView }[id](selOpt);
+    // N2-59, N2-66: returning from an Ending List replay with opts.select focuses the list on that entry.
+    const wantsEnter = enter || (id === "ending" && selOpt !== null && view.hasInitialSelect?.());
+    focus = wantsEnter && view.size() ? "content" : "menu";
     view.focus(focus === "content");
     draw();
     secFx = fadeSection ? fadeIn() : null;
@@ -663,12 +728,13 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
   function back() {
     if (!ready()) return;
     if (overlay) { if (overlay.close()) ui.sound(2); return; }
+    if (focus === "content" && view?.ready && !view.ready()) return;
     ui.sound(2);
     if (focus === "content" && view?.back?.()) return;
     if (focus === "content") { toColumn(); return; }
     closeTo(() => ui.title({ fromGallery: true }));
   }
-  function toColumn() { focus = "menu"; menuSel = ITEMS.indexOf(section); view.focus(false); draw(); }
+  function toColumn() { focus = "menu"; menuSel = ITEMS.indexOf(section); view.focus(false); restartCursor(); draw(); }
 
   // ---- CG Gallery (native cGalleryCG 0x8818 / 0x8d08) ----------------------------------------------------------------
   // The main grid lists the entries with an unlocked picture (cGalleryCGMain, 0xb7e0 / 0xb830), each by its first
@@ -687,13 +753,14 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
     clip.append(thumbs, over);
     box.append(clip); content.append(box);
     const cursor = place(el("div", "gl-cursor"), 0, 0, 260, 160);
+    const frame = sprite(P, "cg_cursor", 8, 8, 248, 144, 8, 8);
     const light = sprite(P, "cg_cursor", 8, 8, 248, 144, 264, 8);
-    cursor.append(sprite(P, "cg_cursor", 8, 8, 248, 144, 8, 8), light);
+    cursor.append(frame, light);
     over.append(cursor);
     let lightAt = 0;
     const flashCursor = () => { lightAt = 0; light.style.opacity = String(cgCursorLight(0)); };
     const scroller = scrollBar(content);
-    let grid = null, focused = false;
+    let grid = null, focused = false, everFocused = false;
     const mainScroll = { at: 0 };
     // Every grid brings in its own cursor frame, light and scroll bar, also a sub-grid and the rebuild after the viewer:
     // 0 to 1 over half a second, quadratic in, from its first frame (0x9970 starts it, 0x9bdc and 0xa720 apply it, N2-186).
@@ -721,7 +788,7 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
       retired = { layer, bar: [old.bar, old.thumb], tw: fadeOut() };
     }
     // kind "main": cells are entries (lists.entries); "sub": the pictures of lists.entries[entry].
-    function build(kind, entry, sel, scroll, crossfade = false) {
+    function build(kind, entry, sel, scroll, crossfade = false, rebuild = false) {
       const items = kind === "main" ? lists.entries.map((e) => e.pictures[0]) : lists.entries[entry].pictures;
       retire(crossfade);
       cells = items.map((p, k) => {
@@ -734,19 +801,29 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
         if (p.variant.flag) t.style.transform = "scaleX(-1)";
         t.style.opacity = "0";
         t.setAttribute("aria-label", `CG ${k + 1}`);
-        pointed(t, () => { if (overlay || !ready() || (focus === "content" && grid.sel === k)) return; focusContent(); select(k, grid.sel, false); });
-        t.addEventListener("click", (e) => { e.stopPropagation(); if (!overlay && ready()) { focusContent(); select(k); ui.sound(1); pick(k); } });
+        pointed(t, () => { if (overlay || !ready() || !gridReady() || (focus === "content" && grid.sel === k)) return; focusContent(); select(k, grid.sel, false); });
+        t.addEventListener("click", (e) => { e.stopPropagation(); if (!overlay && ready() && gridReady()) { focusContent(); select(k); ui.sound(1); pick(k); } });
         thumbs.append(t);
         return t;
       });
       const rows = Math.ceil(items.length / GRID.columns);
-      grid = { kind, entry, items, rows, sel: Math.max(0, Math.min(items.length - 1, sel)), scroll: null, cascade: head ? head.cascade : 0 };
-      grid.scroll = { now: Math.min(cgScrollMax(rows), Math.max(0, scroll)), tw: null };
-      // the cursor's row is shown (0x9384 builds the grid at the saved scroll, the cursor at its cell)
-      const r = Math.floor(grid.sel / GRID.columns), y = 109 + 139 * r - grid.scroll.now;
-      if (y > CG_GRID.low) grid.scroll.now = cgScrollTarget(r, -1, grid.scroll.now, rows);
-      else if (y < CG_GRID.top) grid.scroll.now = cgScrollTarget(r, rows, grid.scroll.now, rows);
+      const clampedSel = Math.max(0, Math.min(items.length - 1, sel));
+      const r = Math.floor(clampedSel / GRID.columns);
+      // N2-170: use native 0x268ac delayed-tween stepping on every CG grid except the fromTitle opening (already calibrated via GALLERY_OPEN.cascade).
+      const delayBoost = !head;
+      grid = { kind, entry, items, rows, sel: clampedSel, scroll: null, cascade: head ? head.cascade : 0, delayBoost, tweens: null };
+      if (rebuild) {
+        // N2-184: round saved scroll via ceil(|s| + 0.001) down to whole multiples of 139 px, cursor sprite in 109..804.
+        grid.scroll = { now: cgRebuildScroll(scroll, r, rows), tw: null };
+      } else {
+        grid.scroll = { now: Math.min(cgScrollMax(rows), Math.max(0, scroll)), tw: null };
+        // the cursor's row is shown (0x9384 builds the grid at the saved scroll, the cursor at its cell)
+        const y = 109 + 139 * r - grid.scroll.now;
+        if (y > CG_GRID.low) grid.scroll.now = cgScrollTarget(r, -1, grid.scroll.now, rows);
+        else if (y < CG_GRID.top) grid.scroll.now = cgScrollTarget(r, rows, grid.scroll.now, rows);
+      }
       grid.delays = cells.map((_, k) => cgCascadeDelay(k, grid.scroll.now));
+      if (delayBoost) grid.tweens = grid.delays.map((d) => ({ d, e: 0 }));
       cascadeLevels();
       gridFx = new Tween(0, 1, 0.5, EASE.quad.in);
       if (head) gridFx.step(head.scrollBar * 60);
@@ -756,13 +833,19 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
       if (head) { lightAt = Math.min(30, head.cascade * 60); light.style.opacity = String(cgCursorLight(lightAt)); head = null; }
       layout();
     }
+    const gridReady = () => !!gridFx && gridFx.done && (!cells.length || grid.cascade >= 1);
     function cascadeLevels() {
-      cells.forEach((t, k) => { t.style.opacity = String(EASE.quad.in(Math.min(1, Math.max(0, (grid.cascade - grid.delays[k]) / CG_GRID.fadeTime)))); });
+      cells.forEach((t, k) => {
+        const e = grid.tweens ? grid.tweens[k].e : grid.cascade - grid.delays[k];
+        t.style.opacity = String(EASE.quad.in(Math.min(1, Math.max(0, e / CG_GRID.fadeTime))));
+      });
     }
     function layout() {
       const y = `translateY(${-grid.scroll.now}px)`;
       thumbs.style.transform = over.style.transform = y;
-      cursor.style.display = focused && cells.length ? "block" : "none";
+      // N2-188: hide only the frame when unfocused so the light finishes its remaining 15-frame flash.
+      cursor.style.display = cells.length && (focused || (everFocused && lightAt < 15)) ? "block" : "none";
+      frame.style.visibility = focused && cells.length ? "visible" : "hidden";
       scroller.set(grid.scroll.now, cgScrollMax(grid.rows));
     }
     // follow: the grid scrolls to show the row (the keys' moves; the pointer's leave the grid where it is)
@@ -779,14 +862,15 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
     function pick(k) {
       const p = grid.items[k];
       if (!p) return;
+      // N2-65: save main grid scroll for every main-grid pick, including one-picture entries.
+      if (grid.kind === "main") mainScroll.at = grid.scroll.now;
       if (grid.kind === "main" && lists.entries[p.entry].pictures.length >= 2) {
-        mainScroll.at = grid.scroll.now;
-        build("sub", p.entry, 0, 0, true);
+        build("sub", p.entry, 0, 0, true, true);
         return;
       }
       viewer(lists, p, { kind: grid.kind, entry: p.entry, scroll: grid.scroll.now }, (last, opened) => {
         const to = viewerReturn(lists, opened, last);
-        build(to.kind, to.entry, to.sel, to.kind === "sub" ? (last.entry === opened.entry ? opened.scroll : 0) : mainScroll.at);
+        build(to.kind, to.entry, to.sel, to.kind === "sub" ? (last.entry === opened.entry ? opened.scroll : 0) : mainScroll.at, false, true);
       });
     }
     // the wheel moves the grid by its own distance (WHEEL_GAIN), Page Up / Page Down four rows
@@ -810,9 +894,23 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
     build("main", 0, 0, 0);
     return {
       size: () => cells.length,
+      ready: gridReady,
       // the band: kind 0 (with Scroll) when the grid's rows scroll, else 10 (0x936c -> the grid's 0xadfc, 0x27b60)
       helpKind: () => (cgScrollMax(grid.rows) > 0 ? 0 : 10),
-      focus(on) { if (on && !focused) flashCursor(); focused = on; layout(); },
+      // N2-187: returning focus from the column resets cursor column to 0 (row kept).
+      focus(on) {
+        if (on && !focused) {
+          everFocused = true;
+          if (cells.length) {
+            const r = Math.floor(grid.sel / GRID.columns);
+            grid.sel = r * GRID.columns;
+            place(cursor, 0, r * GRID.dy);
+          }
+          flashCursor();
+        }
+        focused = on;
+        layout();
+      },
       ownFade: true,
       step(dt) {
         if (!gridFx.done) { gridFx.step(dt); gridLevel(); }
@@ -822,23 +920,40 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
           for (const e of retired.bar) e.style.opacity = v;
           if (retired.tw.done) { retired.layer.remove(); for (const e of retired.bar) e.remove(); retired = null; }
         }
-        if (lightAt < 30) { lightAt += dt; light.style.opacity = String(cgCursorLight(lightAt)); }
+        if (lightAt < 30) {
+          lightAt += dt;
+          light.style.opacity = String(cgCursorLight(lightAt));
+          if (!focused && lightAt >= 15) cursor.style.display = "none";
+        }
         if (grid.scroll.tw) { grid.scroll.now = grid.scroll.tw.step(dt); if (grid.scroll.tw.done) grid.scroll.tw = null; layout(); }
         if (grid.cascade < 1) {
           grid.cascade += dt / 60;
+          if (grid.tweens) {
+            const sec = dt / 60;
+            for (const tw of grid.tweens) {
+              if (tw.d > 0) {
+                tw.d -= sec;
+                // Native 0x268ac: when delay expires, dt' = dt - delay and adds 2*dt - D to elapsed.
+                if (tw.d <= 0) { tw.e += -tw.d + sec; tw.d = 0; }
+              } else tw.e += sec;
+            }
+          }
           cascadeLevels();
-          if (grid.cascade > CG_GRID.fadeTime + 42 * CG_GRID.cascade) grid.cascade = 1;
+          const done = grid.tweens ? grid.tweens.every((tw) => tw.d <= 0 && tw.e >= CG_GRID.fadeTime) : grid.cascade > CG_GRID.fadeTime + 42 * CG_GRID.cascade;
+          if (done) grid.cascade = 1;
         }
       },
       // Back in a sub-grid goes to the main grid on its entry (0x8d08); in the main grid to the column.
       back() {
         if (grid.kind !== "sub") return false;
         const entry = grid.entry;
-        build("main", entry, entry, mainScroll.at, true);
+        build("main", entry, entry, mainScroll.at, true, true);
         return true;
       },
       page: (dir) => scrollBy(4 * dir * GRID.dy),
       key(k) {
+        // N2-185: block grid keys/activations until gridFx and every thumbnail cascade fade have finished.
+        if (!gridReady()) return true;
         if (k === "Enter" || k === " ") { ui.sound(1); pick(grid.sel); return true; }
         const to = cgGridKey(cells.length, grid.sel, k);
         if (!to) return k.startsWith("Arrow");
@@ -1016,8 +1131,10 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
     // a click goes on to the next picture, as a swipe does (0xc56c: the touch flag 0x10)
     box.addEventListener("click", (e) => { e.stopPropagation(); if (!moved && phase === "idle" && change(1)) ui.sound(0); });
     overlay = {
-      // the gallery's band goes as the viewer opens (0x4dfc -> 0x82d0) and comes back as it starts to close (0x9384)
-      get hidesGuide() { return phase !== "close"; },
+      // #89: while opening, keep the live gallery band opaque under the fading-in viewer so it fades at the viewer's own
+      // curve (1 - tw) like the native capture; snap it off once the opaque viewer covers the screen, and restore on close.
+      get hidesGuide() { return phase !== "open" && phase !== "close"; },
+      get hideGuideNow() { return phase === "idle" || phase === "change" || phase === "wipe"; },
       close() { if (phase !== "idle") return false; close(); return true; },
       key(key, e) {
         if (e?.type === "keydown") held.add(key);
@@ -1025,11 +1142,15 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
         if (key === "ArrowLeft" || key === "ArrowRight") {
           // not while Up / Down is held, nor with fewer than two pictures (0xc56c)
           if (!held.has("ArrowUp") && !held.has("ArrowDown") && change(key === "ArrowLeft" ? -1 : 1)) ui.sound(0);
+        } else if (key === "q" || key === "Q" || key === "[") {
+          if (change(-1)) ui.sound(0);
+        } else if (key === "e" || key === "E" || key === "]") {
+          if (change(1)) ui.sound(0);
         } else if (key === "Enter" || key === " ") {
           // the A button: fill the screen, or back to the fit when already filling it (0xc56c)
           if (view) { ui.sound(0); zoomTo(Math.abs(view.scale - view.fill) < 1e-6 ? view.fit : view.fill); }
-        } else if (key === "ArrowUp" || key === "+" || key === "=" || key === "PageUp") { if (view) zoomTo(view.scale * 1.1); }
-        else if (key === "ArrowDown" || key === "-" || key === "PageDown") { if (view) zoomTo(view.scale / 1.1); }
+        } else if (key === "ArrowUp" || key === "+" || key === "=" || key === "PageUp" || key === "x" || key === "X") { if (view) zoomTo(view.scale * 1.1); }
+        else if (key === "ArrowDown" || key === "-" || key === "PageDown" || key === "z" || key === "Z") { if (view) zoomTo(view.scale / 1.1); }
         else if (key === "Home") { ui.sound(0); reset(); }
         else return false;
         return true;
@@ -1079,25 +1200,27 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
     // the list's background (0x1a058: music_soundbg top-left at (392, 106)) and its rows (0x1a1a4) are drawn within
     // y 109 - 1014 (0x1fa60(0, 109, 1920, 905))
     const list = place(el("div", "gl-music-list"), 392, 109, 960, 905);
-    list.append(sprite(P, "music_soundbg", 0, -3, 960, 1736));
+    const bg = sprite(P, "music_soundbg", 0, -3, 960, 1736);
+    bg.style.transition = "transform .12s ease-out";
+    list.append(bg);
     const rows = el("div", "gl-music-rows");
     list.append(rows);
     content.append(list);
     let sel = 0, scroll = 0, area = "list", btn = 0, lastBtn = 0, row = -1;
     const rowEls = tracks.map((t, k) => {
+      // N2-196: music_bgline sits at absolute (408, 173 + 59 * i), i.e. (16, 64 + k * pitch) inside rows.
+      rows.append(sprite(P, "music_bgline", 408 - 392, 173 - 109 + k * ML.pitch, 926, 16));
       const r = el("button", "gl-track", unlocked(t) ? t.title : text.locked);
       place(r, MUSIC.x - 392, MUSIC.top - 109 + k * ML.pitch - ML.pitch / 2, 900, ML.pitch);
       if (ui.touch) r.style.lineHeight = `${ML.pitch}px`;
       rows.append(r);
       // (a touch device sets the titles larger, touch.css; one too long for its row at that size is brought down until it fits)
       if (ui.touch) for (let size = TOUCH.music.font; size > TOUCH.music.least && r.scrollWidth > r.clientWidth; ) r.style.fontSize = `${--size}px`;
-      r.append(sprite(P, "music_bgline", 409 - MUSIC.x, ML.pitch / 2 + 12, 926, 16));
       pointed(r, () => {
         if (!ready() || (focused && area === "list" && sel === k)) return;
         focusContent(); area = "list"; rows.classList.add("focused"); select(k, false);
       });
       r.addEventListener("click", (e) => { e.stopPropagation(); if (ready()) { focusContent(); area = "list"; select(k); chooseRow(k); } });
-      rows.append(r);
       return r;
     });
     // its scroll bar (0x1a1a4 -> 0x276b0, max 4720: the 80 rows past the first 15, 59 apart)
@@ -1105,29 +1228,37 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
     scroller.thumb.style.transition = "top .12s ease-out";   // with the rows (this port's stand-in for 0x1b2f0)
 
     // The panel at the right: the playing track's text (0x1dec4), its time and position (shown only: there is no
-    // seeking), the buttons and the volume.
-    content.append(sprite(P, "music_btnbg", 1368, 103, 448, 896));
+    // seeking), the buttons and the volume. N2-200: music_btnbg at (1368, 104), music_slider at (1392, 424 / 792).
+    content.append(sprite(P, "music_btnbg", 1368, 104, 448, 896));
     const now = place(el("div", "gl-now"), 1368, 0, 448, 520);
     const time = place(el("div", "gl-time"), 1490, 500, 200, 40);
     const vol = place(el("div", "gl-volume"), 1500, 878, 98, 40);
     content.append(now, time, vol);
-    const slider = (y) => {
-      const track = place(el("div", "gl-slider"), MUSIC.sliderX0 - 8, y - 22, MUSIC.sliderX1 - MUSIC.sliderX0 + 16, 44);
+    const slider = (y, knobY) => {
+      const track = place(el("div", "gl-slider"), MUSIC.barX, y - 10, 400, 44);
       track.append(sprite(P, "music_slider", 0, 10, 400, 24));
       const knob = el("div", "gl-knob");
       knob.style.backgroundImage = `url("${url(P, "music_soundbtn")}")`;
       content.append(track, knob);
-      return { track, knob, y };
+      return { track, knob, y, knobY };
     };
-    const pos = slider(MUSIC.posY), volume = slider(MUSIC.volY);
+    const pos = slider(MUSIC.posY, MUSIC.posKnobY), volume = slider(MUSIC.volY, MUSIC.volKnobY);
+    // N2-206: arrival flash sprite (music_soundbtn cell 168, 8; 72 x 72) drawn in front of the volume knob.
+    const volFlash = el("div", "sp gl-knob-flash");
+    volFlash.style.cssText = `width:72px;height:72px;background-image:url("${url(P, "music_soundbtn")}");background-position:-168px -8px;opacity:0;visibility:hidden;pointer-events:none;`;
+    content.append(volFlash);
+    let volFlashTw = null;
 
+    // N2-201, N2-203: 72 x 72 knob art at x 1376 + 364 f, y 400 (position) / 768 (volume); cells at sx 8 (normal), 88 (lit), sy 8.
     const setKnob = (s, f, hot) => {
-      place(s.knob, MUSIC.sliderX0 + f * (MUSIC.sliderX1 - MUSIC.sliderX0) - 43, s.y - 43, 80, 88);
-      s.knob.style.backgroundPosition = `${hot ? -80 : 0}px 0px`;
+      const x = MUSIC.sliderX0 + f * (MUSIC.sliderX1 - MUSIC.sliderX0);
+      place(s.knob, x, s.knobY, 72, 72);
+      s.knob.style.backgroundPosition = `${hot ? -88 : -8}px -8px`;
+      if (s === volume) place(volFlash, x, s.knobY, 72, 72);
     };
     const fraction = (s, e) => {
-      const r = s.track.getBoundingClientRect(), k = r.width / (MUSIC.sliderX1 - MUSIC.sliderX0 + 16);
-      return Math.max(0, Math.min(1, (e.clientX - r.left - 8 * k) / (r.width - 16 * k)));
+      const r = s.track.getBoundingClientRect(), k = r.width / 400;
+      return Math.max(0, Math.min(1, (e.clientX - r.left - 20 * k) / (364 * k)));
     };
     // both bars take the pointer: a press or a drag along the volume sets it (touch, 0x1e7d4), and along the position
     // moves the track there (the game's position bar only showed it)
@@ -1153,7 +1284,8 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
       b.style.backgroundImage = `url("${url(P, "music_controlbtn")}")`;
       place(b, x, y, CONTROL_CELL.w, CONTROL_CELL.h);
       const on = el("div", "sp gl-control-on");
-      on.style.cssText = `left:0;top:0;width:${CONTROL_CELL.w}px;height:${CONTROL_CELL.h}px;background-image:url("${url(P, "music_controlbtn")}");background-position:${cell(k, 2)};visibility:hidden;`;
+      // N2-199: lit Play, Pause, and Repeat glyphs/glow are drawn at alpha 0.8 (0x1b7d8).
+      on.style.cssText = `left:0;top:0;width:${CONTROL_CELL.w}px;height:${CONTROL_CELL.h}px;background-image:url("${url(P, "music_controlbtn")}");background-position:${cell(k, 2)};opacity:0.8;visibility:hidden;`;
       b.append(on);
       b.addEventListener("mouseenter", () => { b.hover = true; });
       b.addEventListener("mouseleave", () => { b.hover = false; });
@@ -1203,20 +1335,27 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
         }
       }
     }
-    // follow: the list scrolls to show the row (the keys' moves; the pointer's leave the list where it is)
+    const maxScrollPx = () => Math.max(0, (tracks.length - ML.rows) * ML.pitch);
+    const applyScroll = () => {
+      const scrollPx = scroll * ML.pitch;
+      rows.style.transform = `translateY(${-scrollPx}px)`;
+      bg.style.transform = `translateY(${musicBgOffset(scrollPx, maxScrollPx())}px)`;
+      scroller.set(scroll, tracks.length - ML.rows);
+    };
+    // follow: the list scrolls to show the row (0x1b2f0 / N2-68: down past y > 940 -> (sel - 13) * 59, up past y < 232 -> (sel - 1) * 59).
     function select(k, follow = true) {
       sel = Math.max(0, Math.min(tracks.length - 1, k));
-      if (follow && sel < scroll) scroll = sel;
-      if (follow && sel >= scroll + ML.rows) scroll = sel - ML.rows + 1;
-      rows.style.transform = `translateY(${-scroll * ML.pitch}px)`;
+      if (follow) {
+        const toPx = musicScrollTarget(sel, scroll * ML.pitch, tracks.length, ML.rows, ML.pitch, ML.top);
+        if (toPx !== null) scroll = toPx / ML.pitch;
+      }
       rowEls.forEach((r, i) => r.classList.toggle("sel", i === sel));
-      scroller.set(scroll, tracks.length - ML.rows);
+      applyScroll();
     }
     // the wheel moves the list by its own distance (WHEEL_GAIN), Page Up / Page Down a screenful
     const scrollRows = (n) => {
       scroll = Math.max(0, Math.min(tracks.length - ML.rows, scroll + n));
-      rows.style.transform = `translateY(${-scroll * ML.pitch}px)`;
-      scroller.set(scroll, tracks.length - ML.rows);
+      applyScroll();
     };
     list.addEventListener("wheel", (e) => { e.stopPropagation(); scrollRows((wheelPixels(e, stageScale()) * WHEEL_GAIN) / MUSIC.pitch); }, { passive: true });
     // a drag over (408, 109, 926 x 905) moves the list by its velocity once it is 3 or more (0x1a7fc: 0x6a0, 0x40c(1),
@@ -1224,8 +1363,7 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
     ui.touchDrag?.(list, [408, 109, 926, 905], (v) => {
       if (Math.abs(v) < 3) return;
       scroll = Math.max(0, Math.min(tracks.length - ML.rows, scroll + v / ML.pitch));
-      rows.style.transform = `translateY(${-scroll * ML.pitch}px)`;
-      scroller.set(scroll, tracks.length - ML.rows);
+      applyScroll();
     }, { widgets: null });
 
     let shownTrack = null;
@@ -1245,14 +1383,18 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
     function tick() {
       if (!alive || !list.isConnected) return;
       jukebox.update();
-      const t = jukebox.position() * 1000, end = jukebox.track ? Math.trunc(jukebox.track.loopEnd / 48) : 0;
+      const end = jukebox.track ? Math.trunc(jukebox.track.loopEnd / 48) : 0;
+      const rawT = jukebox.position() * 1000;
+      // N2-202: clamp clock at loopEnd when repeat is off or fading.
+      const t = (!session.repeat || jukebox.fade) && end ? Math.min(rawT, end) : rawT;
       setKnob(pos, active() && end ? Math.min(1, t / end) : 0, !!pos.held);
-      setKnob(volume, session.volume, area === "volume" || !!volume.held);
+      setKnob(volume, session.volume, (focused && area === "volume") || !!volume.held);
       time.textContent = active() ? clock(t) : clock(0);
       vol.textContent = String(musicVolumeShown(session.volume)).padStart(3, " ");
       nowPlaying();
       for (const [name, { b, k, on }] of Object.entries(buttons)) {
-        const isOn = (name === "play" && jukebox.state === "playing") || (name === "pause" && jukebox.state === "paused") || (name === "repeat" && session.repeat);
+        // N2-73: Play stays lit while Paused (both Play and Pause lit until Stop or track end).
+        const isOn = (name === "play" && (jukebox.state === "playing" || jukebox.state === "paused")) || (name === "pause" && jukebox.state === "paused") || (name === "repeat" && session.repeat);
         const lit = b.hover || (focused && area === "panel" && BUTTONS[btn] === name);
         b.style.backgroundPosition = cell(k, lit ? 1 : 0);
         on.style.visibility = isOn ? "visible" : "hidden";
@@ -1266,13 +1408,24 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
       size: () => tracks.length,
       // the band: the list's kind 0 (with Scroll, 0x1b1cc / 0x1c9fc), the panel's and the volume's 10 (0x1d5ec)
       helpKind: () => (area === "list" ? 0 : 10),
-      focus(on) { focused = on; if (on) area = "list"; rows.classList.toggle("focused", on && area === "list"); },
+      // N2-204: clear volume knob lit state and flash on Back from volume.
+      focus(on) {
+        focused = on;
+        if (on) area = "list";
+        else if (area === "volume") { area = "list"; volFlashTw = null; volFlash.style.opacity = "0"; volFlash.style.visibility = "hidden"; }
+        rows.classList.toggle("focused", on && area === "list");
+      },
       close() { alive = false; },
       page: (dir) => scrollRows(dir * (ML.rows - 1)),
       step(dt) {
-        if (!flashTw) return;
-        flash.style.opacity = String(flashTw.step(dt));
-        if (flashTw.done) { flashTw = null; flash.style.visibility = "hidden"; }
+        if (flashTw) {
+          flash.style.opacity = String(flashTw.step(dt));
+          if (flashTw.done) { flashTw = null; flash.style.visibility = "hidden"; }
+        }
+        if (volFlashTw) {
+          volFlash.style.opacity = String(volFlashTw.step(dt));
+          if (volFlashTw.done) { volFlashTw = null; volFlash.style.visibility = "hidden"; }
+        }
       },
       key(k, e) {
         const fresh = !e?.repeat;
@@ -1282,7 +1435,8 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
           if (!to) return k.startsWith("Arrow");
           ui.sound(0);
           if (to.column) toColumn();
-          else if (to.panel) { area = "panel"; btn = lastBtn; rows.classList.remove("focused"); }
+          // N2-71: entering panel from list (Right) always starts on Play (0).
+          else if (to.panel) { area = "panel"; btn = 0; rows.classList.remove("focused"); }
           else select(to.sel);
           return true;
         }
@@ -1292,13 +1446,27 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
           if (!to) return k.startsWith("Arrow");
           ui.sound(0);
           if (to.list) { area = "list"; rows.classList.add("focused"); }
-          else if (to.volume) { lastBtn = btn; area = "volume"; }
-          else btn = to.btn;
+          else if (to.volume) {
+            lastBtn = btn;
+            area = "volume";
+            // N2-206: 10-frame arrival flash when volume takes the cursor.
+            volFlashTw = new Tween(1, 0, MUSIC_FLASH, EASE.quad.in);
+            volFlash.style.opacity = "1";
+            volFlash.style.visibility = "visible";
+          } else btn = to.btn;
           return true;
         }
         // the volume (0x1cc68): Left / Right 0.01 (no sound); Up back to the button it came from
         if (k === "ArrowLeft" || k === "ArrowRight") { jukebox.setVolume(musicVolumeStep(session.volume, k === "ArrowLeft" ? -1 : 1)); return true; }
-        if (k === "ArrowUp") { ui.sound(0); area = "panel"; btn = lastBtn; return true; }
+        if (k === "ArrowUp") {
+          ui.sound(0);
+          area = "panel";
+          btn = lastBtn;
+          volFlashTw = null;
+          volFlash.style.opacity = "0";
+          volFlash.style.visibility = "hidden";
+          return true;
+        }
         return k.startsWith("Arrow");
       },
     };
@@ -1350,27 +1518,40 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
       let tw = new Tween(0, 1, 0.5, EASE.quad.out), phase = "in";
       const end = () => { if (phase === "play") env.endMovie(); };
       catcher.addEventListener("click", (e) => { e.stopPropagation(); end(); });
-      overlay = { hidesGuide: true, close: end, key(k) { if (k === "Enter" || k === " ") end(); return true; }, step(dt) {
-        if (phase !== "in" && phase !== "out") return;
-        cover.style.opacity = String(tw.step(dt));
-        if (!tw.done) return;
-        if (phase === "in") {
-          phase = "play";
-          page.style.visibility = "hidden";
-          ui.root.append(catcher);
-          env.playMovie(m.name, { gallery: true, number: m.number, music: m.number === 4 ? { at: 360, n: 2 } : null }).then(() => {
-            catcher.remove();
-            if (!page.isConnected) return;
-            page.style.visibility = "";
-            cover.style.background = "#000";
-            phase = "out"; tw = new Tween(1, 0, 0.5, EASE.quad.out);
-          });
-        } else {
-          phase = "done"; cover.remove(); overlay = null;
-          if (kept !== null && kept !== undefined) audio.playBGM(kept, {});
-          if (page.isConnected) select(sel);
-        }
-      } };
+      overlay = {
+        // N2-173: bring the help band back alongside the movie cover's 0.5 s fade-out instead of after it completes.
+        get hidesGuide() { return phase !== "out" && phase !== "done"; },
+        close: end,
+        key(k) { if (k === "Enter" || k === " ") end(); return true; },
+        step(dt) {
+          if (phase !== "in" && phase !== "out") return;
+          cover.style.opacity = String(tw.step(dt));
+          if (!tw.done) return;
+          if (phase === "in") {
+            phase = "play";
+            page.style.visibility = "hidden";
+            ui.root.append(catcher);
+            // N2-55: request movie fade in/out from main.js and turn cover black when picture fades out (onFadeOut).
+            env.playMovie(m.name, {
+              gallery: true,
+              number: m.number,
+              music: m.number === 4 ? { at: 360, n: 2 } : null,
+              fade: true,
+              onFadeOut: () => { if (page.isConnected) cover.style.background = "#000"; },
+            }).then(() => {
+              catcher.remove();
+              if (!page.isConnected) return;
+              page.style.visibility = "";
+              cover.style.background = "#000";
+              phase = "out"; tw = new Tween(1, 0, 0.5, EASE.quad.out);
+            });
+          } else {
+            phase = "done"; cover.remove(); overlay = null;
+            if (kept !== null && kept !== undefined) audio.playBGM(kept, {});
+            if (page.isConnected) select(sel);
+          }
+        },
+      };
     }
     select(0);
     return {
@@ -1390,19 +1571,27 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
   // ---- Ending List: the three endings and the bad ends, each seen once its Ciel-sensei episode has begun ----------------
   // Laid out as native 0xDAF8 / 0xDDA4 (see endings.js). A seen entry asks to play its episode, then plays it. The keys
   // walk the game's rows (endingKey).
-  function endingView() {
+  function endingView(initialSelect = null) {
     const table = data.endings?.list;
     if (!table) { env.toast("Ending list missing: run web/tools/build_gallery.py", 5000); return { size: () => 0, focus() {}, key: () => false }; }
     const list = endingList(table, vm.flow);
-    const items = [];   // what can be chosen: { entry, el, face, w, row, col }
-    const caption = el("div", "gl-ending-caption");
-    const button = (entry, x, y, size, art, w, h, row, col) => {
-      const b = place(el("button", "gl-ending-btn"), x, y, size, size);
-      const face = sprite(P, art, (size - w) / 2, (size - h) / 2, w, h, 0, 0, "gl-ending-face");
-      b.append(face);
+    const items = [];   // what can be chosen: { entry, el, face, flash, st, cells, row, col }
+    const faders = [];  // N2-194: every card, bad-end cell, button, and caption fades individually
+    const addFade = (node) => { faders.push(node); return node; };
+    const caption = addFade(el("div", "gl-ending-caption"));
+    // N2-191: exact cell sx offsets (ending_btn: 8, 128, 248; ending_badendbtn: 8, 104, 200; sy: 8).
+    const BTN_CELLS = { ending_btn: [8, 128, 248], ending_badendbtn: [8, 104, 200] };
+    const button = (entry, x, y, size, art, row, col) => {
+      const cells = BTN_CELLS[art];
+      const b = addFade(place(el("button", "gl-ending-btn"), x, y, size, size));
+      const face = sprite(P, art, 0, 0, size, size, cells[0], 8, "gl-ending-face");
+      // N2-192: 10-frame additive arrival flash (1.0 -> 0 at 0.1/frame) when the cursor moves onto the button.
+      const flash = el("div", "sp fx-add gl-ending-flash");
+      flash.style.cssText = `left:0;top:0;width:${size}px;height:${size}px;background-image:url("${url(P, art)}");background-position:-${cells[1]}px -8px;opacity:0;pointer-events:none;`;
+      b.append(face, flash);
       b.setAttribute("aria-label", entry.title);
       const k = items.length;
-      items.push({ entry, el: b, face, w, row, col });
+      items.push({ entry, el: b, face, flash, st: new ButtonState(), cells, row, col });
       pointed(b, () => { if (overlay || !ready() || (focused && sel === k)) return; focusContent(); select(k); });
       b.addEventListener("click", (e) => { e.stopPropagation(); if (!overlay && ready()) { focusContent(); select(k); ui.sound(1); ask(entry); } });
       return b;
@@ -1410,34 +1599,57 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
     const ICONS = ["ending_icon_Arcueid", "ending_icon_Ciel_1", "ending_icon_Ciel_2"];
     for (const e of list.main) {
       const x = END.main.x + END.main.dx * e.slot;
-      content.append(sprite(P, e.seen ? ICONS[e.slot] : "ending_icon_non", x, END.main.y, END.main.w, END.main.h));
+      content.append(addFade(sprite(P, e.seen ? ICONS[e.slot] : "ending_icon_non", x, END.main.y, END.main.w, END.main.h)));
     }
     for (const e of list.bad) {
       const x = END.bad.x + END.bad.dx * e.column, y = END.bad.y + END.bad.dy * e.row;
-      content.append(sprite(P, "ending_badend", x, y, END.bad.w, END.bad.h, END.bad.dx * e.column + 8, END.bad.dy * e.row + (e.seen ? END.bad.seenY : END.bad.lockedY)));
+      content.append(addFade(sprite(P, "ending_badend", x, y, END.bad.w, END.bad.h, END.bad.dx * e.column + 8, END.bad.dy * e.row + (e.seen ? END.bad.seenY : END.bad.lockedY))));
     }
     // Buttons after the art, in the native order: the endings, the bad ends, then the final episode.
-    for (const e of list.main) if (e.seen) content.append(button(e, END.main.button.x + END.main.dx * e.slot, END.main.button.y, END.main.button.size, "ending_btn", 368 / 3, 128, 0, e.slot));
-    for (const e of list.bad) if (e.seen) content.append(button(e, END.bad.x + END.bad.dx * e.column, END.bad.y + END.bad.dy * e.row, END.bad.button, "ending_badendbtn", 296 / 3, 104, e.row + 1, e.column));
+    for (const e of list.main) if (e.seen) content.append(button(e, END.main.button.x + END.main.dx * e.slot, END.main.button.y, END.main.button.size, "ending_btn", 0, e.slot));
+    for (const e of list.bad) if (e.seen) content.append(button(e, END.bad.x + END.bad.dx * e.column, END.bad.y + END.bad.dy * e.row, END.bad.button, "ending_badendbtn", e.row + 1, e.column));
     const final = !!list.final?.offered;
-    if (final) content.append(button(list.final, END.final.x, END.final.y, END.final.size, "ending_btn", 368 / 3, 128, 3, 5));
+    if (final) content.append(button(list.final, END.final.x, END.final.y, END.final.size, "ending_btn", 3, 5));
     content.append(caption);
     const at = (row, col) => items.findIndex((it) => it.row === row && it.col === col);
     const seen = (row, col) => at(row, col) >= 0;
-    let sel = 0, focused = false;
+    const matchInitial = (q) => {
+      if (q === null || q === undefined) return -1;
+      if (typeof q === "object") return items.findIndex((it) => (q.scene !== undefined && it.entry.scene === q.scene) || (q.script && it.entry.script === q.script));
+      if (typeof q === "string") return items.findIndex((it) => it.entry.script === q || it.entry.title === q);
+      if (typeof q === "number") {
+        const byScene = items.findIndex((it) => it.entry.scene === q);
+        if (byScene >= 0) return byScene;
+        if (Number.isInteger(q) && q >= 0 && q < items.length) return q;
+      }
+      return -1;
+    };
+    const startIdx = matchInitial(initialSelect);
+    let sel = startIdx >= 0 ? startIdx : -1, keepSel = startIdx >= 0, focused = false, asking = false;
+    function renderItems(dt = 0) {
+      items.forEach((it, i) => {
+        const lit = focused && i === sel && !asking;
+        it.st.step(dt, lit);
+        const colIdx = asking && i === sel ? 2 : lit ? 1 : 0;
+        it.face.style.backgroundPosition = `-${it.cells[colIdx]}px -8px`;
+        it.flash.style.opacity = String(asking && i === sel ? 0 : it.st.flash);
+      });
+    }
     function select(k) {
       if (!items.length) return;
-      sel = Math.max(0, Math.min(items.length - 1, k));
-      items.forEach((it, i) => { it.face.style.backgroundPositionX = `${-(focused && i === sel ? it.w : 0)}px`; });
-      caption.textContent = focused ? items[sel].entry.title : "";
+      sel = k < 0 ? -1 : Math.max(0, Math.min(items.length - 1, k));
+      renderItems(0);
+      caption.textContent = focused && sel >= 0 ? items[sel].entry.title : "";
     }
     function ask(entry) {
-      const it = items[sel];
-      it.face.style.backgroundPositionX = `${-2 * it.w}px`;
+      if (sel < 0 || !items[sel]) return;
+      asking = true;
+      renderItems(0);
       const keys = ui.keyFn, backFn = ui.backFn;
       let box = null;
       const done = (play) => {
         if (box) box.remove();
+        asking = false;
         overlay = null;
         ui.keyFn = keys; ui.backFn = backFn; ui.items = []; ui.horizontal = false;
         if (play) replayOut(() => env.playEpisode(entry)); else select(sel);
@@ -1448,10 +1660,24 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
       ui.dialog(entry.prompt, () => done(true), () => done(false), { startNo: true });
       box = [...page.querySelectorAll(".dialog")].at(-1);
     }
-    select(0);
+    select(sel);
     return {
       size: () => items.length,
-      focus(on) { focused = on; select(sel); },
+      hasInitialSelect: () => startIdx >= 0,
+      setAlpha(a) { const v = String(a); for (const e of faders) e.style.opacity = v; },
+      step(dt) { renderItems(dt); },
+      // N2-195: entering from the column selects the first seen entry (0); replay return with opts.select keeps its target once.
+      focus(on) {
+        focused = on;
+        if (on) {
+          if (keepSel) keepSel = false;
+          else sel = items.length ? 0 : -1;
+        } else {
+          keepSel = false;
+          sel = -1;
+        }
+        select(sel);
+      },
       key(k) {
         if (k === "Enter" || k === " ") { if (items[sel]) { ui.sound(1); ask(items[sel].entry); } return true; }
         const it = items[sel];
@@ -1466,8 +1692,9 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
   }
 
   function focusContent() {
-    if (focus === "content" || !view || !view.size()) return;
+    if (focus === "content" || !view || !view.size()) return false;
     focus = "content"; view.focus(true); draw();
+    return true;
   }
 
   // Keys: the column moves up and down; Choose enters a section; Back leaves it, then the gallery. Each section plays
@@ -1484,10 +1711,17 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
     if (k === "PageUp" || k === "PageDown") { view?.page?.(k === "PageUp" ? -1 : 1); return true; }
     if (focus === "content" && view && view.key(k, e)) return true;
     if (focus === "menu") {
-      if (k === "ArrowUp") { ui.sound(0); menuSel = (menuSel + ITEMS.length - 1) % ITEMS.length; draw(); }
-      else if (k === "ArrowDown") { ui.sound(0); menuSel = (menuSel + 1) % ITEMS.length; draw(); }
-      else if (k === "Enter" || k === " ") { ui.sound(1); choose(); }
-      else if (k === "ArrowRight") focusContent();
+      const fresh = !e.repeat;
+      // N2-179: column held repeats stop at ends 0 and 5; wrap only on fresh press.
+      if (k === "ArrowUp") {
+        const next = menuSel > 0 ? menuSel - 1 : fresh ? ITEMS.length - 1 : menuSel;
+        if (next !== menuSel) { ui.sound(0); menuSel = next; draw(); }
+      } else if (k === "ArrowDown") {
+        const next = menuSel < ITEMS.length - 1 ? menuSel + 1 : fresh ? 0 : menuSel;
+        if (next !== menuSel) { ui.sound(0); menuSel = next; draw(); }
+      } else if (k === "Enter" || k === " ") { ui.sound(1); choose(); }
+      // N2-178: pressing Right from column into a section plays cursor sound 0.
+      else if (k === "ArrowRight") { if (focusContent()) ui.sound(0); }
     }
     return true;
   };
@@ -1508,16 +1742,25 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
   const guide = new GuideFx(10);
   let bandKind = null, wantKind = null;
   const bandStep = (dt) => {
-    const want = leaving || overlay?.hidesGuide ? -1 : focus === "content" && view?.helpKind ? view.helpKind() : 10;
-    if (want !== wantKind) { wantKind = want; if (want < 0) guide.hide(); else guide.to(want); }
-    guide.step(dt);
+    const dlg = typeof document !== "undefined" && document.getElementById?.("sysui")?.querySelector?.(".dialog:not(.notice)");
+    // #112: keep gallery help band undimmed above confirmation dialog backdrop (#sysui z-index 20).
+    band.style.zIndex = dlg ? "25" : "";
+    const want = waitGhost || leaving || overlay?.hidesGuide ? -1 : focus === "content" && view?.helpKind ? view.helpKind() : 10;
+    if (overlay?.hideGuideNow) {
+      wantKind = -1;
+      guide.phase = "off"; guide.alpha = 0; guide.pending = null; guide.tw = null;
+    } else {
+      if (want !== wantKind) { wantKind = want; if (want < 0) guide.hide(); else guide.to(want); }
+      guide.step(dt);
+    }
     if (guide.kind !== bandKind) { bandKind = guide.kind; band.textContent = ""; ui.helpBar(band, HELP[bandKind] || HELP[10], bandKind); }
     band.style.opacity = String(guide.alpha);
     band.style.transform = `translateY(${guide.offset}px)`;
   };
   animate(bandStep);
 
-  show(section, false, false);
+  // N2-61: wait for the flowchart ghost fade before building the section header, grid cascade, and help band.
+  if (!waitGhost) show(section, false, false);
   // Opened from the title, the band is GALLERY_OPEN.scrollBar into its fade on the first frame, as the scroll bar is
   // (the native frames: both full by the 11th frame, the column only by the 26th; G20).
   if (boot) bandStep(boot.scrollBar * 60);

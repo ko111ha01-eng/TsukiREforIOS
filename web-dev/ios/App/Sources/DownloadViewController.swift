@@ -14,6 +14,7 @@ final class DownloadViewController: UIViewController {
     private let mainButton = UIButton(configuration: .filled())
     private let cellularSwitch = UISwitch()
     private var indexBytes: Int64?
+    private var lastIndex: PackIndex?
     private var autoStarted = false
 
     init(onReady: @escaping () -> Void) {
@@ -71,8 +72,8 @@ final class DownloadViewController: UIViewController {
         mainRow.spacing = 12
         mainRow.alignment = .center
 
-        let extras = UIStackView(arrangedSubviews: [button("Source", #selector(editSource)), button("Compat probe", #selector(openProbe)),
-                                                    button("Debug log", #selector(openLog)), UIView()])
+        let extras = UIStackView(arrangedSubviews: [button("Source", #selector(editSource)), button("Movies", #selector(chooseMovieCodec(_:))),
+                                                    button("Compat probe", #selector(openProbe)), button("Debug log", #selector(openLog)), UIView()])
         if AssetStore.isReady {
             // Opened from the game's debug menu: the files are here, and the game can go on with them as they are.
             extras.insertArrangedSubview(button("Play", #selector(play)), at: 0)
@@ -122,7 +123,10 @@ final class DownloadViewController: UIViewController {
         var lines = ["The game's files are downloaded once, over Wi-Fi. After that the game plays with no connection."]
         var facts: [String] = []
         if let bytes = indexBytes { facts.append("Download: \(DownloadViewController.size(bytes))") }
-        if let free = DeviceInfo.freeDisk() { facts.append("Free on this iPhone: \(DownloadViewController.size(free))") }
+        if let free = DeviceInfo.freeDisk() { facts.append("Free on this \(DeviceInfo.deviceKind): \(DownloadViewController.size(free))") }
+        let activeCodec = lastIndex?.resolved(for: Config.resolvedMovieCodec).codec ?? Config.resolvedMovieCodec
+        let movieLabel = activeCodec == "h264" ? "H.264 (hardware decoded)" : (DeviceInfo.supportsAV1 ? "AV1 (hardware decoded)" : "AV1 (unsupported on this \(DeviceInfo.deviceKind))")
+        facts.append("Movies: \(movieLabel)")
         if !facts.isEmpty { lines.append(facts.joined(separator: "   ")) }
         lines.append("Source: \(Config.assetURL.isEmpty ? "not set" : Config.assetURL)")
         infoLabel.text = lines.joined(separator: "\n")
@@ -133,10 +137,12 @@ final class DownloadViewController: UIViewController {
             guard let self else { return }
             switch result {
             case .success(let index):
-                self.indexBytes = index.totalBytes
+                self.lastIndex = index
+                let resolved = index.resolved(for: Config.resolvedMovieCodec)
+                self.indexBytes = resolved.totalBytes
                 self.describe()
                 if let state = AssetStore.loadState(), state.complete, !self.downloader.isRunning {
-                    self.statusLabel.text = state.indexID == index.id ? "The game's files are installed and up to date."
+                    self.statusLabel.text = state.indexID == resolved.id ? "The game's files are installed and up to date."
                         : "A newer set of files is published. Download fetches only the parts that changed."
                 }
             case .failure(let error):
@@ -217,6 +223,43 @@ final class DownloadViewController: UIViewController {
                 self.downloader.start()
             }
         }
+    }
+
+    @objc private func chooseMovieCodec(_ sender: UIButton) {
+        let current = Config.movieCodec
+        let autoCodec = DeviceInfo.supportsAV1 ? "AV1" : "H.264"
+        let alert = UIAlertController(title: "Movie format",
+                                      message: "Current setting: \(current == "auto" ? "Auto (\(autoCodec))" : current.uppercased()). Changing format downloads only the movie parts.",
+                                      preferredStyle: .actionSheet)
+        let pick = { [weak self] (value: String) in
+            guard let self else { return }
+            let prevResolved = Config.resolvedMovieCodec
+            Config.movieCodec = value
+            let newResolved = Config.resolvedMovieCodec
+            tlog("download", "movie codec preference set to \(value) (resolved: \(newResolved))")
+            if let idx = self.lastIndex {
+                self.indexBytes = idx.resolved(for: newResolved).totalBytes
+            }
+            self.describe()
+            self.peek()
+            // Restart an in-flight download when the effective codec changes so it fetches the right variant.
+            if prevResolved != newResolved, self.downloader.isRunning {
+                self.downloader.pause()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                    guard let self, !self.downloader.isRunning else { return }
+                    self.downloader.start()
+                }
+            }
+        }
+        alert.addAction(UIAlertAction(title: "Auto (recommended: \(autoCodec))", style: .default) { _ in pick("auto") })
+        alert.addAction(UIAlertAction(title: "H.264 (compatible with all iPhones & iPads)", style: .default) { _ in pick("h264") })
+        alert.addAction(UIAlertAction(title: "AV1 (iPhone 15 Pro / 16 / M3+ iPad)", style: .default) { _ in pick("av1") })
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        if let popover = alert.popoverPresentationController {
+            popover.sourceView = sender
+            popover.sourceRect = sender.bounds
+        }
+        present(alert, animated: true)
     }
 
     @objc private func editSource() {

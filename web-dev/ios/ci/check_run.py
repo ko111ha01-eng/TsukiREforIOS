@@ -54,9 +54,13 @@ def game(ci, name="game"):
     # The insets can reach the page after it has loaded; bridge.js logs the change (and has the stage fitted again).
     later = [l for l in lines if "safe area (top right bottom left) now" in l]
     m = re.search(r"now ([\d.]+)px ([\d.]+)px ([\d.]+)px ([\d.]+)px", later[-1]) if later else re.search(r"safe area ([\d.]+)px ([\d.]+)px ([\d.]+)px ([\d.]+)px", page)
+    is_ipad = os.environ.get("SIM_DEVICE", "").lower() == "ipad"
     check(f"{name}: the page is a secure context and touch-first", "secure context true" in page and "touch-first true" in page, page[40:160])
-    check(f"{name}: the page is told the safe area (Dynamic Island, home indicator)", bool(m) and float(m[2]) > 0 and float(m[3]) > 0,
-          m[0] if m else "no page line")
+    if is_ipad:
+        check(f"{name}: the page is told the safe area", bool(m), m[0] if m else "no page line")
+    else:
+        check(f"{name}: the page is told the safe area (Dynamic Island, home indicator)", bool(m) and float(m[2]) > 0 and float(m[3]) > 0,
+              m[0] if m else "no page line")
     p = perf(lines)
     check(f"{name}: the story runs (the script moves on)", len(p) >= 2 and (p[-1][1], p[-1][2]) != (p[0][1], p[0][2]),
           ", ".join(f"{s} pc {pc} at {f:.0f} fps" for f, s, pc in p))
@@ -76,6 +80,7 @@ def game(ci, name="game"):
 
 
 def checkout(ci):
+    is_ipad = os.environ.get("SIM_DEVICE", "").lower() == "ipad"
     path = os.path.join(ci, "probe-documents", "Logs", "probe-result.json")
     try:
         doc = json.load(open(path, encoding="utf-8"))
@@ -85,6 +90,8 @@ def checkout(ci):
     if doc:
         device, probe = doc["device"], doc["probe"]
         check("probe: a result was saved", True, f"{device.get('modelName')}, {device.get('system')} ({device.get('systemBuild')}), {device.get('chip')}")
+        if is_ipad:
+            check("probe: device reports as iPad", device.get("isPad") is True, f"isPad={device.get('isPad')!r}")
         state = {(r["group"], r["name"]): r for r in probe["results"]}
         failed = [f"{g} / {n}" for (g, n), r in state.items() if r["state"] == "fail"]
         expected = [f for f in failed if f.startswith("Movies / AV1")] if device.get("simulator") and not device.get("hardwareDecodeAV1") else []
@@ -149,6 +156,20 @@ def download(ci):
     then = perf(rest)
     check("game: the story goes on from the save after it", bool(took) and bool(then) and then[-1][1] == took[1] and then[-1][2] > 0,
           f"after the reload: {then[-1][1:] if then else '-'}")
+
+    if os.path.isdir(os.path.join(ci, "movie-documents")):
+        m = after_launch(read(os.path.join(ci, "movie-documents", "Logs", "debug.log")))
+        played = [l for l in m if "[js:info] movie phasetitle_01_00.mp4: playing" in l]
+        served_h264 = [l for l in m if "movie-h264/" in l]
+        refused = [l for l in m if "could not load <video>" in l or "passing it" in l or "play() refused" in l or "could not be decoded" in l]
+        check("movie: served from movie-h264/", bool(served_h264), served_h264[0][25:180] if served_h264 else "no movie-h264/ serve line in log")
+        check("movie: H.264 movie phasetitle_01_00.mp4 actually played", bool(played) and not refused,
+              (played or refused or ["no playing line for phasetitle_01_00.mp4"])[0][25:180])
+        mlines = [l for l in m if "perf:" in l]
+        p = perf(m)
+        check("movie: the story goes on past it", bool(p) and p[-1][1] == "01_00_ARC01_1" and p[-1][2] > 54,
+              mlines[-1][25:230] if mlines else "no perf line")
+        check("movie: pictures taken by the app", len(glob.glob(os.path.join(ci, "movie-documents", "Screens", "*.jpg"))) >= 3)
 
 
 def main():

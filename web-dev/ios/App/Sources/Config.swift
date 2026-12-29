@@ -43,6 +43,28 @@ enum Config {
         get { flag(cellularKey) }
         set { defaults.set(newValue, forKey: cellularKey) }
     }
+    /// Preferred movie codec pack: "auto" (default), "av1", or "h264".
+    private static let movieCodecKey = "TsukiMovieCodec"
+    static var movieCodec: String {
+        get {
+            switch string(movieCodecKey)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "av1": return "av1"
+            case "h264": return "h264"
+            default: return "auto"
+            }
+        }
+        set {
+            let v = newValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if v == "av1" || v == "h264" { defaults.set(v, forKey: movieCodecKey) } else { defaults.removeObject(forKey: movieCodecKey) }
+        }
+    }
+    /// Effective movie codec selected for this device and user preference.
+    static var resolvedMovieCodec: String {
+        let pref = movieCodec
+        if pref == "av1" { return "av1" }
+        if pref == "auto" && DeviceInfo.supportsAV1 { return "av1" }
+        return "h264"
+    }
 
     // For CI and development (launch arguments only).
     /// Serve /assets from this folder instead of the downloaded one (a simulator can read the Mac's files).

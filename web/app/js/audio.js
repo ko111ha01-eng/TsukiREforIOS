@@ -113,6 +113,9 @@ const MUSIC_CUT = 416.6666564941406;   // 0x9c470: the track replaced without a 
 const MAX_STEPS = 1800;
 
 const PACKS_KEPT = 8;   // packs held in memory at once (about 1.5 MB each)
+const BGM_URL_PREFIX = "/assets/bgm/";
+const SE_BUFFERS_MAX = 80;
+const isBgmUrl = (url) => typeof url === "string" && url.startsWith(BGM_URL_PREFIX);
 
 export class Audio {
   constructor() {
@@ -125,12 +128,15 @@ export class Audio {
     this.bgmOld = null;           // ... and the other one, where the track before fades out
     this.bgmState = null;         // the number MPLY compares with (0xac0688), its volume and loop
     this.lastMusic = 0;           // 0x146e650: the last MPLY / MVOL volume, which MFAD and MVOL rates come from
-    this.voiceSlots = [{ token: null, node: null }, { token: null, node: null }];   // voice handles 2 and 3 (0x9b570)
+    this.voiceSlots = [{ token: null, node: null, url: null }, { token: null, node: null, url: null }];   // voice handles 2 and 3 (0x9b570)
     this.voiceHandle = 1;
     this.voice = [];
     this.voicePending = new Set();
     this.voiceOn = true;          // the voice switch (config +6), which voiced effects follow while they play
     this.testRow = -1;            // 0x46f814: the row whose voice Test was pressed last (-1: none)
+    this.voiceTestNode = null;    // voice handle 4 (0x2c188-0x2c1c4): dedicated slot, separate from this.sys[]
+    this.voiceTestToken = null;
+    this.voiceTestUrl = null;
     this.seLoops = {};
     this.musicLoops = {};
     this.voices = null;   // system.json voices: prefixes, speakers, rowFlags ...
@@ -214,9 +220,14 @@ export class Audio {
     // voice Test: when that row is muted the voices stop (0x9c3b0), and the voice on the handle in use takes that row's
     // volume x the switch (0x9d240), whoever is speaking.
     if (this.testRow >= 0 && this.testRow < CHARACTERS) {
-      if (!this.vol.charOn[this.testRow]) this.stopVoice();
+      const level = this.rowLevel(this.testRow);
+      if (!this.vol.charOn[this.testRow]) {
+        this.stopVoice();
+        this.stopVoiceTest();
+      }
       const n = this.voiceSlots[this.voiceHandle]?.node;
-      if (n) n.g.gain.value = this.rowLevel(this.testRow);
+      if (n) n.g.gain.value = level;
+      if (this.voiceTestNode?.g) this.voiceTestNode.g.gain.value = level;
     }
   }
 
@@ -333,16 +344,80 @@ export class Audio {
     return res.arrayBuffer();
   }
 
+  bgmCacheLimit() {
+    const w = typeof window !== "undefined" ? window : null;
+    const native = w?.__tsukiNative;
+    const memMB = native?.device?.physicalMemoryMB;
+    if (typeof memMB === "number" && memMB > 0) return memMB <= 4500 ? 2 : 3;
+    if (native) return 3;
+    const nav = typeof navigator !== "undefined" ? navigator : null;
+    if (nav && (/iP(hone|ad|od)/.test(nav.userAgent || "") || (nav.platform === "MacIntel" && nav.maxTouchPoints > 1))) return 3;
+    return 5;
+  }
+
+  activeBgmUrls() {
+    const active = new Set();
+    if (this.bgm?.url && this.bgm.state !== 0) active.add(this.bgm.url);
+    if (this.bgmOld?.url && this.bgmOld.state !== 0) active.add(this.bgmOld.url);
+    return active;
+  }
+
+  evictBuffers() {
+    const bgmLimit = this.bgmCacheLimit();
+    const activeBgm = this.activeBgmUrls();
+    const bgmKeys = [], otherKeys = [];
+    for (const key of this.buffers.keys()) {
+      if (isBgmUrl(key)) bgmKeys.push(key);
+      else otherKeys.push(key);
+    }
+    let bgmCount = bgmKeys.length;
+    for (const key of bgmKeys) {
+      if (bgmCount <= bgmLimit) break;
+      if (activeBgm.has(key)) continue;
+      this.buffers.delete(key);
+      bgmCount--;
+    }
+    let otherCount = otherKeys.length;
+    for (const key of otherKeys) {
+      if (otherCount <= SE_BUFFERS_MAX) break;
+      this.buffers.delete(key);
+      otherCount--;
+    }
+  }
+
+  // Drops all non-playing decoded AudioBuffers and cached sound-pack ArrayBuffers on iOS memory warnings
+  // (window.__tsukiTrimMemory), leaving active playback and the pack index intact.
+  trimCache() {
+    const playing = this.activeBgmUrls();
+    for (const rec of this.se.values()) if (rec?.url && rec.state !== 0) playing.add(rec.url);
+    for (const slot of this.voiceSlots) if (slot?.url && (slot.node || slot.token)) playing.add(slot.url);
+    if (this.voiceTestUrl && (this.voiceTestNode || this.voiceTestToken)) playing.add(this.voiceTestUrl);
+    if (this.test?.url) playing.add(this.test.url);
+    for (const s of this.sys || []) if (s?.url) playing.add(s.url);
+    let buffersRemoved = 0;
+    for (const key of [...this.buffers.keys()]) {
+      if (playing.has(key)) continue;
+      this.buffers.delete(key);
+      buffersRemoved++;
+    }
+    const packsRemoved = this.packs ? this.packs.size : 0;
+    this.packs?.clear();
+    return { buffersRemoved, packsRemoved };
+  }
+
   async buffer(url) {
     let p = this.buffers.get(url);
-    if (!p) {
+    if (p) {
+      this.buffers.delete(url);
+      this.buffers.set(url, p);
+    } else {
       p = (async () => {
         const data = await this.soundData(url);
         return this.decoder().decodeAudioData(data);
       })();
       this.buffers.set(url, p);
-      p.catch(() => this.buffers.delete(url));
-      if (this.buffers.size > 80) this.buffers.delete(this.buffers.keys().next().value);
+      p.catch(() => { if (this.buffers.get(url) === p) this.buffers.delete(url); });
+      this.evictBuffers();
     }
     return p;
   }
@@ -520,16 +595,17 @@ export class Audio {
       const rate = Math.abs(((vol - this.seLast[ch]) * 1000) / 60 / Math.max(1, fade));
       if (rate >= JUMP) lv.jump(t, vol); else lv.to(t, vol, rate);
     }
-    this.seLast[ch] = delayed && raw === undefined ? 100 : last;
+    this.seLast[ch] = last;
     // Starting on the channel's handle stops what it played (0xedd28).
     if (cur) this.kill(cur);
     const keep = {};
     for (const k of ["018", "070"]) if (opts[k] !== undefined) keep[k] = opts[k];
-    const rec = { kind: voiced ? "voiced" : "se", c, ch, name, loop, state: 1, lv, fresh: true, opts: keep };
+    const url = `/assets/se/${encodeURIComponent(name.toUpperCase())}.ogg`;
+    const rec = { kind: voiced ? "voiced" : "se", c, ch, name, loop, state: 1, lv, fresh: true, opts: keep, url };
     rec.ended = () => { if (this.se.get(ch) === rec) this.se.delete(ch); };
     this.se.set(ch, rec);
     try {
-      const buf = await this.buffer(`/assets/se/${encodeURIComponent(name.toUpperCase())}.ogg`);
+      const buf = await this.buffer(url);
       if (this.se.get(ch) !== rec) return;
       this.begin(rec, buf, "se", { loop: loop ? this.loopOf(name) : false, pan });
     } catch (e) { console.warn(e.message); }
@@ -612,13 +688,14 @@ export class Audio {
     const lv = fadeIn > 0 ? new Level(t, 0, vol, MUSIC_FADE / fadeIn) : new Level(t, vol);
     const loop = opts["049"] !== 0;
     // (the number is kept as `music`: rec.n is the record's node, set once the stream is decoded)
-    const rec = { kind: "music", music: n, loop, state: 1, lv, fresh: true };
+    const url = `/assets/bgm/${name}.ogg`;
+    const rec = { kind: "music", music: n, loop, state: 1, lv, fresh: true, url };
     rec.ended = () => { if (this.bgm === rec) this.bgm = null; };   // the number stays in bgmState (0xac0688)
     this.bgm = rec;
     this.bgmState = { n, vol: vol / 100, loop };
     this.lastMusic = vol;
     try {
-      const buf = await this.buffer(`/assets/bgm/${name}.ogg`);
+      const buf = await this.buffer(url);
       if (this.bgm !== rec) return;
       const offset = opts["069"] > 0 ? (opts["069"] / STREAM_RATE) % buf.duration : 0;
       // A stream loops from its own loop start to its loop end (knife1.bfsar's stream sound info), not from the top.
@@ -656,10 +733,22 @@ export class Audio {
     this.fadeOut(rec, (rec.lv.at(this.ctx ? this.ctx.currentTime : 0) * 1000) / 60 / ms);
   }
 
+  // Fades the active music handle out over ms (default 500 ms, Ending List replay 0x5040 / N2-128).
+  // Leaves bgmOld untouched so an existing crossfade finishes (N2-127), and never slows an already-faster fade-out.
+  fadeOutMusic(ms = 500) {
+    this.bgmState = null;
+    const rec = this.bgm;
+    if (!rec || rec.state === 0) return;
+    if (!(ms >= 1)) { this.kill(rec); return; }
+    const t = this.ctx ? this.ctx.currentTime : 0;
+    if (rec.state === 2 && rec.lv.target <= 0 && (rec.lv.end() - t) * 1000 <= ms) return;
+    this.stopBGM(ms);
+  }
+
   // The title's music fade (0x9c9b0): the rate is level units a frame on 0-100, not a time (TITLE_MUSIC in uifx.js).
   fadeBGMRate(rate) {
     this.bgmState = null;
-    if (this.bgm) this.fadeOut(this.bgm, rate);
+    if (this.bgm && this.bgm.state !== 0) this.fadeOut(this.bgm, rate);
   }
 
   // ---- interface sounds -------------------------------------------------------------------------------------
@@ -673,21 +762,37 @@ export class Audio {
     this.sysNext = ((this.sysNext ?? -1) + 1) & 3;
     const k = this.sysNext;
     this.stopNode(this.sys[k]);
-    const token = (this.sys[k] = { pending: true });
+    const url = `/assets/sys/${n}.ogg`;
+    const token = (this.sys[k] = { pending: true, url });
     try {
-      const buf = await this.buffer(`/assets/sys/${n}.ogg`);
+      const buf = await this.buffer(url);
       if (this.sys[k] !== token) return;
       const gain = group === "se" ? curveOf(this.curve, this.seByte() / 100) : 1;
-      this.sys[k] = this.node(buf, group, { gain });
-    } catch (e) { console.warn(e.message); }
+      const node = this.node(buf, group, { gain });
+      node.url = url;
+      this.sys[k] = node;
+      node.s?.addEventListener?.("ended", () => { if (this.sys[k] === node) this.sys[k] = null; });
+    } catch (e) {
+      if (this.sys[k] === token) this.sys[k] = null;
+      console.warn(e.message);
+    }
   }
 
-  // Leaving the config (0x2b5c0) stops the SE Test (0x9cf90 on its channel) and what interface handle 4 plays, the
-  // voice Test (0x9b740(4)).
+  // Stops the dedicated Voice Test slot (native voice handle 4, 0x9b740(4) / 0xee9a8(4)).
+  // Never touches interface sound handles (this.sys[]) or story voice handles 2 and 3.
+  stopVoiceTest() {
+    this.voiceTestToken = null;
+    this.stopNode(this.voiceTestNode);
+    this.voiceTestNode = null;
+    this.voiceTestUrl = null;
+  }
+
+  // Leaving the config (0x2b5c0) stops the SE Test (0x9cf90 on its channel) and voice handle 4, the voice Test
+  // (0x9b740(4)). Interface sounds (this.sys[], wave handles 4-7) are separate and keep playing (N2-129).
   stopTests() {
     this.stopNode(this.test);
     this.test = null;
-    if (this.sys?.[0]) { this.stopNode(this.sys[0]); this.sys[0] = null; }
+    this.stopVoiceTest();
   }
 
   // The sound page's SE Test (0x29140): one of SE_TEST at random (0xa8f90(0, 13), both ends in), stopping the Test
@@ -703,16 +808,19 @@ export class Audio {
     if (kind === "voice") return this.testVoice(name, character);
     if (!name) return;
     this.stopNode(this.test);
+    const url = `/assets/se/${encodeURIComponent(name.toUpperCase())}.ogg`;
     try {
-      const buf = await this.buffer(`/assets/se/${encodeURIComponent(name.toUpperCase())}.ogg`);
-      this.test = this.node(buf, "se", { gain: this.seByte() / 100 });
+      const buf = await this.buffer(url);
+      const n = this.node(buf, "se", { gain: this.seByte() / 100 });
+      n.url = url;
+      this.test = n;
+      n.s?.addEventListener?.("ended", () => { if (this.test === n) this.test = null; });
     } catch (e) { console.warn(e.message); }
   }
 
-  // A row's voice Test (0x2b930): with a sample heard, the row becomes the config's test row; if the row is on, what
-  // interface handle 4 plays stops and the sample plays there at the row's volume x the voice switch (silent with
-  // "Play all voices" off), so the next interface sound landing on handle 4 cuts it (0xacef0); then the config applies
-  // (0x2a9b0, see applyVolumes).
+  // A row's voice Test (0x2b930): with a sample heard, the row becomes the config's test row; if the row is on, the
+  // sample plays on voice handle 4 (0x2c188-0x2c1c4, separate from interface sound handles 4-7; N2-129) at the row's
+  // volume x the voice switch (silent with "Play all voices" off); then the config applies (0x2a9b0, see applyVolumes).
   async testVoice(name, row) {
     this.testRow = -1;
     if (!name || !(row >= 0 && row < CHARACTERS)) return;
@@ -720,17 +828,29 @@ export class Audio {
     const play = this.vol.charOn[row];
     let token = null;
     if (play) {
-      this.sys ||= [null, null, null, null];
-      this.stopNode(this.sys[0]);
-      token = this.sys[0] = { pending: true };
+      this.stopVoiceTest();
+      token = this.voiceTestToken = {};
     }
     this.applyVolumes();
     if (!play) return;
+    const url = `/assets/voice/${encodeURIComponent(name)}.ogg`;
+    this.voiceTestUrl = url;
     try {
-      const buf = await this.buffer(`/assets/voice/${encodeURIComponent(name)}.ogg`);
-      if (this.sys[0] !== token) return;
-      this.sys[0] = this.node(buf, "voice", { gain: this.rowLevel(row), stream: true });
-    } catch (e) { console.warn(e.message); }
+      const buf = await this.buffer(url);
+      if (this.voiceTestToken !== token) return;
+      const n = this.node(buf, "voice", { gain: this.rowLevel(row), stream: true });
+      this.voiceTestNode = n;
+      n.s?.addEventListener?.("ended", () => {
+        if (this.voiceTestNode === n) {
+          this.voiceTestNode = null;
+          this.voiceTestUrl = null;
+          if (this.voiceTestToken === token) this.voiceTestToken = null;
+        }
+      });
+    } catch (e) {
+      if (this.voiceTestToken === token) { this.voiceTestToken = null; this.voiceTestUrl = null; }
+      console.warn(e.message);
+    }
   }
 
   // ---- voices -----------------------------------------------------------------------------------------------
@@ -751,10 +871,12 @@ export class Audio {
     for (const p of this.voicePending) if (p.slot === slot) this.voicePending.delete(p);
     const token = {};
     slot.token = token;
+    const url = `/assets/voice/${encodeURIComponent(name)}.ogg`;
+    slot.url = url;
     const row = this.rowOf(name), gain = this.characterGain(row);
     const job = (async () => {
       try {
-        const buf = await this.buffer(`/assets/voice/${encodeURIComponent(name)}.ogg`);
+        const buf = await this.buffer(url);
         if (slot.token !== token) return;
         const n = this.node(buf, "voice", { gain, stream: true });
         slot.node = n;
@@ -762,9 +884,12 @@ export class Audio {
         n.ended = new Promise((r) => { n.s.onended = r; });
         n.s.addEventListener("ended", () => {
           this.voice = this.voice.filter((v) => v !== n);
-          if (slot.node === n) slot.node = null;
+          if (slot.node === n) { slot.node = null; slot.url = null; }
         });
-      } catch (e) { console.warn(e.message); }
+      } catch (e) {
+        if (slot.token === token) slot.url = null;
+        console.warn(e.message);
+      }
     })();
     const pending = { token, job, slot };
     this.voicePending.add(pending);
@@ -774,7 +899,7 @@ export class Audio {
 
   stopVoice() {
     for (const v of this.voice) this.stopNode(v);
-    for (const slot of this.voiceSlots) { slot.token = null; slot.node = null; }
+    for (const slot of this.voiceSlots) { slot.token = null; slot.node = null; slot.url = null; }
     this.voice = [];
     this.voicePending.clear();
   }
@@ -814,8 +939,12 @@ export class Audio {
   // go back to -1, the music too unless it is kept (RTMN / RTM2).
   // The music stop is of the handle in use only (0x9c650; 0x9c610 in the stop-all): a track still fading out on the other handle after a
   // crossfade goes on falling until the mixer ends it at 0, or until the next track takes that handle (N2-127).
-  stopAll({ keepMusic = false } = {}) {
-    if (!keepMusic) this.stopBGM(0);
+  // When fadeMs > 0 and !keepMusic, fades out the active music handle over fadeMs instead of cutting at once (N2-128).
+  stopAll({ keepMusic = false, fadeMs = 0 } = {}) {
+    if (!keepMusic) {
+      if (fadeMs > 0) this.fadeOutMusic(fadeMs);
+      else this.stopBGM(0);
+    }
     this.stopSE(-1);
     this.seLast.fill(-1);
     this.seChar.fill(0);

@@ -118,17 +118,25 @@
     return was;
   };
 
-  // ---- what this iPhone can decode, asked once as the game starts ------------------------------------------------------
+  // ---- what this device can decode, asked once as the game starts ------------------------------------------------------
   if (N.mode === "game") {
-    // AV1, which every movie of the game is. (canPlayType says "probably" even where there is no decoder; this does not.)
-    // The app is told, and where a set of fallback movies is installed it serves those under the same addresses.
+    // AV1 (base pack) and H.264 (universal fallback pack). canPlayType says "probably" even where there is no decoder;
+    // mediaCapabilities.decodingInfo gives the real answer.
     try {
-      navigator.mediaCapabilities.decodingInfo({ type: "file", video: { contentType: 'video/mp4; codecs="av01.0.08M.08"', width: 1920, height: 1080, bitrate: 5000000, framerate: 30 } })
-        .then((c) => {
-          post({ t: "caps", av1: !!c.supported });
-          log("info", `movies: AV1 supported ${c.supported}, smooth ${c.smooth}, power efficient ${c.powerEfficient}${c.supported ? "" : " (the movies will be passed over unless fallback movies are installed)"}`);
-        }, (e) => log("warn", `movies: could not ask about AV1: ${show(e)}`));
-    } catch (e) { log("warn", `movies: could not ask about AV1: ${show(e)}`); }
+      const av1Query = navigator.mediaCapabilities.decodingInfo({ type: "file", video: { contentType: 'video/mp4; codecs="av01.0.08M.08"', width: 1920, height: 1080, bitrate: 5000000, framerate: 30 } });
+      const h264Query = navigator.mediaCapabilities.decodingInfo({ type: "file", video: { contentType: 'video/mp4; codecs="avc1.640029"', width: 1920, height: 1080, bitrate: 5000000, framerate: 30 } });
+      Promise.all([av1Query.catch(() => null), h264Query.catch(() => null)]).then(([av1, h264]) => {
+        const av1Ok = !!(av1 && av1.supported);
+        const h264Ok = !!(h264 && h264.supported);
+        if (av1) post({ t: "caps", av1: av1Ok });
+        const pref = (N.device && N.device.preferredMovieCodec) || (av1Ok ? "av1" : "h264");
+        const note = av1Ok
+          ? (pref === "h264" ? " (H.264 selected)" : "")
+          : (h264Ok ? " (H.264 fallback will be used when installed)" : " (neither AV1 nor H.264 is reported supported; movies may be skipped)");
+        log("info", `movies: AV1 supported ${av1Ok}, smooth ${av1 ? av1.smooth : "?"}, power efficient ${av1 ? av1.powerEfficient : "?"}; ` +
+          `H.264 supported ${h264Ok}, smooth ${h264 ? h264.smooth : "?"}, power efficient ${h264 ? h264.powerEfficient : "?"}; preferred ${pref}${note}`);
+      }, (e) => log("warn", `movies: could not ask about codecs: ${show(e)}`));
+    } catch (e) { log("warn", `movies: could not ask about codecs: ${show(e)}`); }
     // Ogg Opus, which every voice, song and sound is. Without it the game is silent: the app says so.
     fetch("/__native/media/opus.ogg").then((r) => (r.ok ? r.arrayBuffer() : null)).then((data) => {
       if (!data) return;   // a build without the probe's clips
@@ -261,10 +269,19 @@
     let n = 0;
     setInterval(() => {
       if (document.hidden || !document.body) return;
-      // Never while a story's movie is up: a key passes a movie, and whether the game gets past one that cannot play
-      // by itself is one of the things a CI run is there to show. (The title's own movie loops behind its menu.)
+      // Let short movies (e.g. phasetitle_01_00, TM_CI) finish naturally and undecodable AV1 movies pass by themselves;
+      // for long playing movies (e.g. H.264 prologue.mp4 in download CI), press Enter after 5 s and confirm Yes on the skip dialog.
       const movie = document.getElementById("movie");
-      if (movie && movie.style.display === "block" && !movie.titleLoop) return;
+      if (movie && movie.style.display === "block" && !movie.titleLoop) {
+        const dlg = document.querySelector("#sysui .dialog:not(.notice):not(.story)");
+        if (dlg) {
+          // ui.js dialog() appends No first (index 0) and Yes second (index 1) as button.spbtn.
+          const btns = dlg.querySelectorAll("button.spbtn");
+          if (btns[1]) btns[1].click();
+          return;
+        }
+        if (!(isFinite(movie.duration) && movie.duration > 30 && movie.currentTime >= 5)) return;
+      }
       for (const type of ["keydown", "keyup"]) document.body.dispatchEvent(new KeyboardEvent(type, { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
       if (++n % 4 === 0) {
         const vm = window.vm, ctx = vm && vm.audio && vm.audio.ctx;

@@ -3,9 +3,86 @@
 // The game's logical screen is 1280 wide: a stored image is drawn at 1.5 screen pixels per stored pixel, times its zoom.
 import { layerState } from "./animation.js";
 import { clipShift, hazeConstants, impactPixels, layerShiftPixels } from "./effects.js";
-import { place, clipGeometry, panelRuns, groupModes, plainGroups, groupCoverage, groupNeedsBuffer, groupOpacity, groupRelative, blurSigma } from "./transform.js";
+import { place, clipGeometry, panelRuns, groupModes, plainGroups, groupCoverage, groupNeedsBuffer, groupOpacity, groupRelative, blurSigma, blurName, pivotOf, sizeClass } from "./transform.js";
 import { grainSample, linesSample, splitSample } from "./screenfx.js";
 const F = 1.5;
+// Native image flag +0x41 marks the solid colour fill pictures, which SHOK leaves unmoved (0x34440, TODO #149).
+const SOLID_FILLS = new Set(["BLACK", "BLUE", "GREEN", "ORANGE", "RED", "WHITE", "YELLOW"]);
+export function isSolidFill(name) { return !!name && SOLID_FILLS.has(String(name).toUpperCase()); }
+// Texture cache budget scaled to device memory so 4 GB / 6 GB iOS devices avoid Jetsam pressure.
+export function textureBudgetBytes(device = globalThis.__tsukiNative?.device) {
+  const mb = Number(device?.physicalMemoryMB);
+  const ios = String(device?.platform || globalThis.__tsukiNative?.platform || "").toLowerCase() === "ios"
+    || (typeof navigator !== "undefined" && /iPad|iPhone|iPod/.test(navigator.userAgent || ""));
+  if (Number.isFinite(mb) && mb > 0) {
+    if (mb <= 4500) return 280 * 1024 * 1024;
+    if (mb <= 6500) return 420 * 1024 * 1024;
+    if (ios) return 640 * 1024 * 1024;
+  }
+  return ios ? 640 * 1024 * 1024 : 1400 * 1024 * 1024;
+}
+// Save-picture placement (0x884f0 / 0x89190-0x89420, N2-140): identical to live place() except that a parent's
+// size class is read from its layer record (0-39, which all have +0x46 = 0 -> factor 1) rather than its picture.
+const IX = 0.5, IY = 2 / 3, SX = 4, SY = 1080 / 272, PX = SX / IX, PY = SY / IY;
+export function placeForSave(layers, states, info, all = new Map(layers.map((l) => [l.id, l]))) {
+  const out = place(layers, states, info, all);
+  const stateOf = (l) => states.get(l) || l.state0 || { x: 240, y: 136, zx: 1000, zy: 1000, rot: 0, alpha: 255 };
+  const infoOf = (l) => {
+    const s = stateOf(l), blurred = blurName(l.image, s.blurX, s.blurY);
+    return (blurred !== l.image && info(blurred)) || info(l.image);
+  };
+  const baseOf = (l) => {
+    const s = stateOf(l), blurred = blurName(l.image, s.blurX, s.blurY);
+    return blurred !== l.image && info(blurred) && info(l.image) ? info(l.image) : null;
+  };
+  const hasScaledParent = (l) => {
+    for (let p = l.parent >= 0 && l.parent !== l.id ? all.get(l.parent) : null, n = 0; p && n < 40; n++) {
+      if (sizeClass(p.image) !== 1) return true;
+      p = p.parent >= 0 && p.parent !== p.id ? all.get(p.parent) : null;
+    }
+    return false;
+  };
+  const world = (l, useSizeClass, memo, depth = 0) => {
+    if (memo.has(l)) return memo.get(l);
+    const s = stateOf(l);
+    const p = l.parent >= 0 && l.parent !== l.id && depth < 40 ? all.get(l.parent) : null;
+    let w;
+    if (!p) w = { X: s.x * IX, Y: s.y * IY, zx: s.zx / 1000, zy: s.zy / 1000, rot: s.rot };
+    else {
+      const P = world(p, useSizeClass, memo, depth + 1);
+      const k = useSizeClass ? sizeClass(p.image) : 1;
+      const [ppx, ppy] = pivotOf(p, infoOf(p), baseOf(p));
+      const u = s.x * IX * k - ppx * IX, v = s.y * IY * k - ppy * (181 / 272);
+      const a = P.rot * Math.PI / 18000, c = Math.cos(a), sn = Math.sin(a);
+      w = {
+        X: P.X + P.zx * u * c - P.zy * v * sn,
+        Y: P.Y + P.zx * u * sn + P.zy * v * c,
+        zx: s.zx / 1000 * P.zx * k, zy: s.zy / 1000 * P.zy * k, rot: s.rot + P.rot,
+      };
+    }
+    memo.set(l, w);
+    return w;
+  };
+  const liveMemo = new Map(), saveMemo = new Map();
+  for (const l of layers) {
+    if (!hasScaledParent(l)) continue;
+    const base = out.get(l);
+    if (!base) continue;
+    const lw = world(l, true, liveMemo), sw = world(l, false, saveMemo);
+    const scale = (l.scale ?? 1000) / 1000;
+    const stretch = l.stretch ? [sw.zx, sw.zy] : null;
+    out.set(l, {
+      ...base,
+      x: base.x + (sw.X - lw.X) * PX,
+      y: base.y + (sw.Y - lw.Y) * PY,
+      zx: stretch ? scale : sw.zx * scale,
+      zy: stretch ? scale : sw.zy * scale,
+      rot: sw.rot,
+      stretch,
+    });
+  }
+  return out;
+}
 // STBR's number -> the shader that draws the layer, as positions in the engine's shader table (0x264668). The draw
 // (0x89ad0) looks the number up in 0x34dd70 (the identity for 0-39) and maps it with 0xa2790 to a shader; shaders of
 // type 7 (0xa27c0) composite the layer over a copy of the screen. 0 draws normally; 2 and 3 are fixed-function draws.
@@ -612,6 +689,8 @@ export class Renderer {
     this.windowProg = compile(gl, VS, FS_WINDOW);
     this.windowPics = [];     // the text window's pictures this frame (main.js): { path, full | x, y, alpha, dx, dy }
     this.windowReady = false; // they are all loaded, so the canvas draws the window and the page's own element stays hidden
+    this.menuSkyPics = [];    // the menu's sky/backdrop pictures drawn before FS_DISPLAY (TODO #115)
+    this.menuSkyReady = false;
     this.post = this.target(1920, 1080);
     this.ui = new Map();      // interface art used by the renderer: path -> {tex} once loaded
     this.split = null;        // FADE 40
@@ -629,9 +708,11 @@ export class Renderer {
     this.backTex = this.target(1920, 1080);
     this.tex = new Map();     // name -> {tex, w, h, used, promise}
     this.bytes = 0;
+    this.textureLimit = null; // optional override; otherwise computed from textureBudgetBytes()
     this.blurCache = new Map();
     this.fade = null;
     this.shake = null;
+    this.liveAll = null;
   }
 
   target(w, h) {
@@ -691,17 +772,26 @@ export class Renderer {
     return e.promise;
   }
 
+  // Pass `true` for aggressive eviction (drops target to 0.35 * limit and clears blurCache on iOS memory warnings).
   evict(keep) {
-    const limit = 1400 * 1024 * 1024;
-    if (this.bytes < limit) return;
+    const aggressive = keep === true;
+    const limit = this.textureLimit ?? textureBudgetBytes();
+    const target = aggressive ? limit * 0.35 : limit * 0.8;
+    if (!aggressive && this.bytes < limit) return;
     const live = new Set();
     for (const l of this.liveLayers || []) if (l.image) live.add(l.image.toUpperCase());
     const all = [...this.tex.entries()].filter(([k, v]) => v.tex && !live.has(k)).sort((a, b) => a[1].used - b[1].used);
     for (const [k, v] of all) {
-      if (this.bytes < limit * 0.8) break;
+      if (this.bytes <= target) break;
       this.gl.deleteTexture(v.tex);
       this.bytes -= v.w * v.h * 4;
       this.tex.delete(k);
+    }
+    if (aggressive && this.blurCache.size) {
+      for (const [k, v] of this.blurCache) {
+        this.freeTarget(v.target);
+        this.blurCache.delete(k);
+      }
     }
   }
 
@@ -780,7 +870,9 @@ export class Renderer {
     gl.viewport(0, 0, 1920, 1080);
     const out = { tex: a.tex, target: a, w: e.w + 2 * pad, h: e.h + 2 * pad, nw: (e.w + 2 * pad) / k, nh: (e.h + 2 * pad) / k, used: performance.now(), flipped: true };
     this.blurCache.set(key, out);
-    if (this.blurCache.size > 24) {
+    const budgetMB = (this.textureLimit ?? textureBudgetBytes()) / (1024 * 1024);
+    const maxBlur = budgetMB <= 300 ? 8 : budgetMB <= 450 ? 16 : 24;
+    while (this.blurCache.size > maxBlur) {
       const old = [...this.blurCache.entries()].sort((x, y) => x[1].used - y[1].used)[0];
       this.freeTarget(old[1].target);
       this.blurCache.delete(old[0]);
@@ -791,11 +883,11 @@ export class Renderer {
   // layers: what is on screen; all: every layer by id, for parents and links that are not drawn themselves.
   drawLayers(layers, now, all) {
     const gl = this.gl;
-    this.liveLayers = layers;
+    if (!this.savePlacement) { this.liveLayers = layers; this.liveAll = all; }
     if (this.held) return;
     // While a shake or a split is on, what this frame shows is kept for the next transition's old picture (beginFade): the commands before a FADS have changed the
     // live layers by then (STCP hiding them, for example), and the native redraw reads the records, which those changes only reach at the commit.
-    this.shown = !this.noSplit && (this.shake || this.split) ? { now, layers: layers.map((l) => ({ ...l, effects: { ...l.effects } })) } : null;
+    if (!this.savePlacement) this.shown = !this.noSplit && (this.shake || this.split) ? { now, layers: layers.map((l) => ({ ...l, effects: { ...l.effects } })) } : null;
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.scene.fbo);
     gl.viewport(0, 0, 1920, 1080);
     gl.clearColor(0, 0, 0, 1);
@@ -823,9 +915,10 @@ export class Renderer {
     const byId = new Map([...own].map(([id, l]) => [id, views.get(l)]));
     const sorted = layers.map((l) => views.get(l)).sort((a, b) => a.z - b.z || a.id - b.id);
     const info = (name) => (name && this.images ? this.images[name.toUpperCase()] : null);
-    const placed = place(sorted, states, info, byId);
+    const placed = (this.savePlacement ? placeForSave : place)(sorted, states, info, byId);
     // SHOK moves every layer and every panel clip (0x34440, 0x32050); the text window stays put while it runs
-    // (0x391a0, 0xafeb9c). A clip also moves with its owner's quake and shake (0x32050), and so do the layers linked
+    // (0x391a0, 0xafeb9c). Solid colour fills (flag +0x41: BLACK..YELLOW) stay unmoved by SHOK (TODO #149).
+    // A clip also moves with its owner's quake and shake (0x32050), and so do the layers linked
     // to it (0x37f50 adds the clip's origin) unless SACL; each layer adds its own as 0x34440 chooses (effects.js).
     const [sx, sy] = impactPixels(this.shake, now);
     const moved = new Map();
@@ -841,10 +934,11 @@ export class Renderer {
       return { ...clip, rect: [x + dx, y + dy, w, h] };
     };
     // A layer is drawn only with z 1 or more (0x3bba0, listing 0x3c198-0x3c1a0); the scripts hide layers with STCP 0.
-    // Hidden layers still serve as parents and links (place() above). A panel's frame (style 1-6) goes over the last
-    // of its pictures to be drawn.
-    const visible = new Set(sorted.filter((l) => drawn(l, placed.get(l))));
-    const order = sorted.filter((l) => l.z >= 1 && l.ready);
+    // Hidden layers still serve as parents and links (place() above). Save pictures (0x884f0) leave film-grain layers out.
+    // A panel's frame (style 1-6) goes over the last of its pictures to be drawn.
+    const drawable = (l) => l.z >= 1 && l.ready && (!this.savePlacement || !(l.grain > 0));
+    const visible = new Set(sorted.filter((l) => drawable(l) && drawn(l, placed.get(l))));
+    const order = sorted.filter(drawable);
     const runs = panelRuns(order, byId);
     const modes = groupModes(order, byId);
     const tangled = !plainGroups(order, byId, modes, runs);
@@ -867,15 +961,17 @@ export class Renderer {
       if (edgeless && at.clip) at.clip = { ...at.clip, border: 0 };
       if (alpha !== undefined) at.alpha = alpha;
       const [dx, dy] = shiftOf(l);
+      const [shx, shy] = isSolidFill(l.image) ? [0, 0] : [sx, sy];
       const owner = maskOwner(l, byId);
       if (owner && owner !== masked) {
-        const atOwner = placed.get(owner) || place([owner], states, info, byId).get(owner);
+        const atOwner = placed.get(owner) || (this.savePlacement ? placeForSave : place)([owner], states, info, byId).get(owner);
         const [ox, oy] = shiftOf(owner);
-        maskTex = this.drawOwnerMask(owner, atOwner, now, sx + ox, sy + oy, states.get(owner));
+        const [oshx, oshy] = isSolidFill(owner.image) ? [0, 0] : [sx, sy];
+        maskTex = this.drawOwnerMask(owner, atOwner, now, oshx + ox, oshy + oy, states.get(owner));
         masked = owner;
       }
       // the first layer of a group goes into the buffer with no blend (0xa4bc0's first draw: no shader, full alpha)
-      this.drawLayer(unblended ? Object.create(l, { blend: { value: 0 } }) : l, at, now, sx + dx, sy + dy, states.get(l), owner ? maskTex : null, false, coverage);
+      this.drawLayer(unblended ? Object.create(l, { blend: { value: 0 } }) : l, at, now, shx + dx, shy + dy, states.get(l), owner ? maskTex : null, false, coverage);
       return at;
     };
     // A panel on its own whose band is the turned one (0x34a70's turned branch, FS_FRAME's turnedBand): that band reaches inside over
@@ -1572,6 +1668,7 @@ export class Renderer {
       gl.disable(gl.BLEND);
     }
     if (window) this.drawWindow();
+    if (window && this.menuSkyPics?.length) this.drawMenuSky();
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, 1920, 1080);
     gl.disable(gl.BLEND);
@@ -1582,5 +1679,51 @@ export class Renderer {
     gl.bindTexture(gl.TEXTURE_2D, this.displayTarget.tex);
     gl.uniform1i(this.displayProg.u.t, 0);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
+  // The menu's sky / backdrop pictures drawn in working space before FS_DISPLAY (TODO #115, matching #116's drawWindow()).
+  drawMenuSky() {
+    const gl = this.gl, prog = this.windowProg;
+    const list = (this.menuSkyPics || []).map((w) => ({ w, tex: this.uiTexture(w.path), e: this.ui.get(w.path) }));
+    this.menuSkyReady = list.length > 0 && list.every((i) => i.tex);
+    if (!this.menuSkyReady || !list.some((i) => i.w.alpha > 0)) return;
+    gl.useProgram(prog.p);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.uniform1i(prog.u.t, 0);
+    gl.uniform4f(prog.u.uvr, 0, 0, 1, 1);
+    for (const { w, tex, e } of list) {
+      if (!(w.alpha > 0)) continue;
+      const [x, y, wd, h] = w.full ? [0, 0, 1920, 1080] : [w.x || 0, w.y || 0, w.w ?? e.w, w.h ?? e.h];
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.uniformMatrix3fv(prog.u.m, false, [wd, 0, 0, 0, h, 0, x + (w.dx || 0), y + (w.dy || 0), 1]);
+      gl.uniform1f(prog.u.alpha, Math.min(1, w.alpha));
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+    gl.disable(gl.BLEND);
+  }
+
+  // Render live layers directly for save thumbnails (0x884f0 / N2-140 / N2-141): no menu blur pass, no text window,
+  // no film-grain layers, no shake/split/fade, and ignoring parent L/M/S size class when placing children.
+  // Reuses this.post as the scratch scene target so this.scene and this.menu stay untouched.
+  presentForSave(now, layers = this.liveLayers || [], all = this.liveAll) {
+    const saved = {
+      menu: this.menu, held: this.held, shown: this.shown, fade: this.fade,
+      scene: this.scene, noSplit: this.noSplit, shake: this.shake, savePlacement: this.savePlacement,
+    };
+    try {
+      this.menu = null;
+      this.held = false;
+      this.fade = null;
+      this.shake = null;
+      this.noSplit = true;
+      this.savePlacement = true;
+      this.scene = this.post;
+      this.drawLayers(layers, now, all);
+      this.present(now, false);
+    } finally {
+      Object.assign(this, saved);
+    }
   }
 }

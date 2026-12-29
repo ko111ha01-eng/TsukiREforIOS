@@ -954,8 +954,10 @@ export class TextBox {
     for (const s of el().querySelectorAll(".seg")) {
       const n = Number(s.dataset?.line ?? lines.length);
       let ln = lines.find((l) => l.n === n);
-      if (!ln) { ln = { n, segs: [], timer: -1, T: 0, k: s.dataset?.k === "1" }; lines.push(ln); }
+      if (!ln) { ln = { n, segs: [], timer: -1, T: 0, k: s.dataset?.k === "1", units: 0 }; lines.push(ln); }
       ln.segs.push(s);
+      const chs = s.querySelectorAll ? s.querySelectorAll(".ch") : [];
+      for (const c of chs) if (!c.closest?.("rt")) ln.units += Number(c.dataset?.n) || 1;
       if (s.dataset?.k !== undefined) ln.k = s.dataset.k === "1";
     }
     if (lines.length) lines.at(-1).timer = 0;

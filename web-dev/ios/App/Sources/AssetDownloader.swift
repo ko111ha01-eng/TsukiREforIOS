@@ -13,12 +13,36 @@ struct PackIndex: Decodable {
         let size: Int64
         let sha256: String
         let files: [File]
+        let codec: String?
+    }
+    struct Variant: Decodable {
+        let replaces: String
+        let totalBytes: Int64
+        let fileCount: Int
+        let parts: [Part]
     }
     let format: Int
     let id: String
     let totalBytes: Int64
     let fileCount: Int
     let parts: [Part]
+    let variants: [String: Variant]?
+
+    /// Returns the part list and totals for the requested movie codec ("av1" or "h264").
+    /// Falls back to the base AV1 parts if the index does not carry the requested variant.
+    func resolved(for codec: String) -> (id: String, totalBytes: Int64, fileCount: Int, parts: [Part], codec: String) {
+        if codec == "h264", let v = variants?["h264"] {
+            let prefix = v.replaces.hasSuffix("/") ? v.replaces : "\(v.replaces)/"
+            let kept = parts.filter { part in
+                !(!part.files.isEmpty && part.files.allSatisfy { $0.p.hasPrefix(prefix) })
+            }
+            let merged = kept + v.parts
+            let bytes = merged.reduce(Int64(0)) { $0 + $1.size }
+            let count = merged.reduce(0) { $0 + $1.files.count }
+            return (id: "\(self.id)-h264", totalBytes: bytes, fileCount: count, parts: merged, codec: "h264")
+        }
+        return (id: id, totalBytes: totalBytes, fileCount: fileCount, parts: parts, codec: "av1")
+    }
 }
 
 enum DownloadError: LocalizedError {
@@ -205,30 +229,37 @@ final class AssetDownloader: NSObject, URLSessionDataDelegate {
         AssetStore.prepareDirectories()
         publish { $0.phase = .index }
         let index = try await fetchIndex(base)
-        tlog("download", "index \(index.id.prefix(12)): \(index.fileCount) files, \(index.totalBytes) bytes, \(index.parts.count) parts")
+        let preferredCodec = Config.resolvedMovieCodec
+        let resolved = index.resolved(for: preferredCodec)
+        tlog("download", "movie codec: \(resolved.codec) (hardware AV1: \(DeviceInfo.supportsAV1))")
+        if preferredCodec == "h264" && resolved.codec != "h264" {
+            tlog("download", "warning: H.264 movie variant not present in index.json; falling back to AV1 parts")
+        }
+        tlog("download", "index \(resolved.id.prefix(12)): \(resolved.fileCount) files, \(resolved.totalBytes) bytes, \(resolved.parts.count) parts")
 
-        var state = AssetStore.loadState() ?? AssetStore.State(indexID: index.id, doneParts: [], complete: false, totalBytes: 0, fileCount: 0, source: "", completedAt: nil)
-        let known = Set(index.parts.map(\.sha256))
-        if state.indexID != index.id {
-            // Another build of the packs: the parts that are the same in both stay done.
+        var state = AssetStore.loadState() ?? AssetStore.State(indexID: resolved.id, doneParts: [], complete: false, totalBytes: 0, fileCount: 0, source: "", completedAt: nil, movieCodec: resolved.codec)
+        let known = Set(resolved.parts.map(\.sha256))
+        if state.indexID != resolved.id {
+            // Another build of the packs (or a movie codec switch): the parts that are the same in both stay done.
             state.doneParts = state.doneParts.filter { known.contains($0) }
-            state.indexID = index.id
+            state.indexID = resolved.id
             tlog("download", "the packs have changed: \(state.doneParts.count) parts are the same and stay")
         }
         state.complete = false
         state.completedAt = nil
-        state.totalBytes = index.totalBytes
-        state.fileCount = index.fileCount
+        state.totalBytes = resolved.totalBytes
+        state.fileCount = resolved.fileCount
         state.source = base.absoluteString
+        state.movieCodec = resolved.codec
         AssetStore.save(state)
 
         var done = Set(state.doneParts)
-        let todo = index.parts.filter { !done.contains($0.sha256) }
-        bytesBefore = index.totalBytes - todo.reduce(0) { $0 + $1.size }
+        let todo = resolved.parts.filter { !done.contains($0.sha256) }
+        bytesBefore = resolved.totalBytes - todo.reduce(0) { $0 + $1.size }
         let need = todo.reduce(0) { $0 + $1.size } + (todo.map(\.size).max() ?? 0) + 64 * 1_048_576
         if let free = DeviceInfo.freeDisk(), free < need { throw DownloadError.noSpace(need: need, free: free) }
         let before = bytesBefore
-        publish { $0.partCount = index.parts.count; $0.bytesTotal = index.totalBytes; $0.bytesDone = before; $0.part = index.parts.count - todo.count }
+        publish { $0.partCount = resolved.parts.count; $0.bytesTotal = resolved.totalBytes; $0.bytesDone = before; $0.part = resolved.parts.count - todo.count }
 
         // A part left over from an index that no longer names it is only in the way.
         let wanted = Set(todo.map(\.name))
@@ -236,7 +267,7 @@ final class AssetDownloader: NSObject, URLSessionDataDelegate {
             try? FileManager.default.removeItem(at: old)
         }
 
-        for (i, part) in index.parts.enumerated() where !done.contains(part.sha256) {
+        for (i, part) in resolved.parts.enumerated() where !done.contains(part.sha256) {
             try Task.checkCancellation()
             let file = AssetStore.downloadsDir.appendingPathComponent(part.name)
             publish { $0.phase = .downloading; $0.part = i + 1 }
@@ -252,10 +283,10 @@ final class AssetDownloader: NSObject, URLSessionDataDelegate {
             bytesBefore += part.size
             let now = bytesBefore
             publish { $0.bytesDone = now }
-            tlog("download", "part \(i + 1)/\(index.parts.count) in: \(part.name), \(part.files.count) files")
+            tlog("download", "part \(i + 1)/\(resolved.parts.count) in: \(part.name), \(part.files.count) files")
         }
 
-        let removed = sweep(index)
+        let removed = sweep(resolved.parts)
         if removed > 0 { tlog("download", "removed \(removed) files the packs no longer have") }
         state.complete = true
         state.completedAt = Date()
@@ -466,12 +497,12 @@ final class AssetDownloader: NSObject, URLSessionDataDelegate {
         }
     }
 
-    /// Deletes what is in the assets folder and not in the index (files of an older build of the packs).
-    private func sweep(_ index: PackIndex) -> Int {
+    /// Deletes what is in the assets folder and not in the resolved pack parts (files of an older build or codec).
+    private func sweep(_ parts: [PackIndex.Part]) -> Int {
         let fm = FileManager.default
         let root = AssetStore.assetsDir.standardizedFileURL.path
         var keep = Set<String>()
-        for part in index.parts { for f in part.files { keep.insert(f.p) } }
+        for part in parts { for f in part.files { keep.insert(f.p) } }
         guard let walk = fm.enumerator(at: AssetStore.assetsDir, includingPropertiesForKeys: [.isRegularFileKey]) else { return 0 }
         var removed = 0
         for case let url as URL in walk {

@@ -57,10 +57,16 @@ function unload(v) {
   try { v.removeAttribute("src"); v.load(); } catch { /* gone already */ }
 }
 
+export function movieCacheLimit(device = globalThis.__tsukiNative?.device) {
+  const mb = Number(device?.physicalMemoryMB);
+  return Number.isFinite(mb) && mb > 0 && mb <= 4500 ? 1 : MOVIES;
+}
+
 export class Preloader {
   // page: the document (none outside a browser); Picture: its Image.
   constructor({ vm, gfx, audio, page = globalThis.document, Picture = globalThis.Image, lanes = LANES }) {
     Object.assign(this, { vm, gfx, audio, page, Picture, lanes });
+    this.maxMovies = movieCacheLimit();
     this.jobs = new Map();     // key -> { rank, n, start, running }: waiting or being read
     this.count = 0;
     this.active = 0;
@@ -177,7 +183,7 @@ export class Preloader {
     v.src = src;
     this.movies.set(name, v);
     for (const [old, el] of this.movies) {
-      if (this.movies.size <= MOVIES) break;
+      if (this.movies.size <= this.maxMovies) break;
       this.movies.delete(old);
       unload(el);
     }
@@ -226,7 +232,7 @@ export class Preloader {
   // A script that may be started next, and what its first commands use.
   from(i, rank, limits = {}) {
     if (!(i >= 0)) return;
-    this.later(this.vm.getScript(i), (s) => this.scan(s, 0, 0, { ...AHEAD, ...limits, rank, seen: new Set() }));
+    this.later(this.vm.getScript(i), (s) => this.scan(s, 0, 0, { ...AHEAD, movies: this.maxMovies, ...limits, rank, seen: new Set() }));
   }
 
   // ---- the look-ahead -------------------------------------------------------------------------------------------
@@ -238,7 +244,7 @@ export class Preloader {
     const last = this.last;
     if (last && last.script === script && pc >= last.pc && pc - last.pc < STRIDE) return;
     this.last = { script, pc };
-    this.scan(script, pc, 0, { ...AHEAD, rank: RANK.story, seen: new Set() });
+    this.scan(script, pc, 0, { ...AHEAD, movies: this.maxMovies, rank: RANK.story, seen: new Set() });
   }
 
   // The commands from `from` on, `gone` commands away from where the story is. left: what this pass may still start, its rank, and what it has seen.

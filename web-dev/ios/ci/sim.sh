@@ -37,21 +37,54 @@ case "${1:-}" in
 boot)
     xcrun simctl list runtimes
     runtimes="$(python3 "$here/pick_runtime.py" "${SIM_OS:-}")" || { echo "no iOS runtime matches '${SIM_OS:-}'" >&2; exit 1; }
-    # An iPhone 16 on the newest matching runtime. Where a runtime will not take one (a runtime made for one model,
-    # or one that has dropped it), the next runtime, and failing that a newer iPhone: the log says which it was.
+    # Create on the newest matching runtime; fall back across runtimes and models, and log which one was picked.
+    sim_device="$(printf '%s' "${SIM_DEVICE:-iphone}" | tr '[:upper:]' '[:lower:]')"
     udid=""
-    for device in "iPhone 16" "iPhone 17" "iPhone 17 Pro"; do
-        for runtime in $runtimes; do
-            if udid="$(xcrun simctl create "Tsukihime CI" "$device" "$runtime" 2>/dev/null)" && [ -n "$udid" ]; then
-                say "simulator: $device on $runtime"
-                echo "$device on $runtime" >"$out/simulator.txt"
-                break 2
-            fi
-            say "no $device on $runtime"
-            udid=""
+    if [ "$sim_device" = "ipad" ]; then
+        for device in "iPad Air 11-inch (M3)" "iPad Air 11-inch (M2)" "iPad Air (5th generation)" "iPad Pro 11-inch (M4)"; do
+            for runtime in $runtimes; do
+                if udid="$(xcrun simctl create "Tsukihime CI" "$device" "$runtime" 2>/dev/null)" && [ -n "$udid" ]; then
+                    say "simulator: $device on $runtime"
+                    echo "$device on $runtime" >"$out/simulator.txt"
+                    break 2
+                fi
+                say "no $device on $runtime"
+                udid=""
+            done
         done
-    done
-    [ -n "$udid" ] || { echo "could not create a simulator on any of: $runtimes" >&2; xcrun simctl list devicetypes | grep -i iphone; exit 1; }
+        if [ -z "$udid" ]; then
+            all_dts="$(xcrun simctl list devicetypes 2>/dev/null || true)"
+            while IFS= read -r line; do
+                [ -n "$line" ] || continue
+                dtype="$(printf '%s\n' "$line" | sed -n 's/.*(\(com\.apple\.CoreSimulator\.SimDeviceType\.[^)]*\)).*/\1/p')"
+                dname="$(printf '%s\n' "$line" | sed 's/ *(com\.apple\.CoreSimulator\.SimDeviceType\..*//')"
+                [ -n "$dtype" ] || continue
+                for runtime in $runtimes; do
+                    if udid="$(xcrun simctl create "Tsukihime CI" "$dtype" "$runtime" 2>/dev/null)" && [ -n "$udid" ]; then
+                        say "simulator: $dname ($dtype) on $runtime"
+                        echo "$dname on $runtime" >"$out/simulator.txt"
+                        break 2
+                    fi
+                    say "no $dname on $runtime"
+                    udid=""
+                done
+            done < <(printf '%s\n' "$all_dts" | awk '/iPad Air/ { print }'; printf '%s\n' "$all_dts" | awk '/iPad/ && !/iPad Air/ { print }')
+        fi
+        [ -n "$udid" ] || { echo "could not create an iPad simulator on any of: $runtimes" >&2; xcrun simctl list devicetypes | grep -i ipad || true; exit 1; }
+    else
+        for device in "iPhone 16" "iPhone 17" "iPhone 17 Pro"; do
+            for runtime in $runtimes; do
+                if udid="$(xcrun simctl create "Tsukihime CI" "$device" "$runtime" 2>/dev/null)" && [ -n "$udid" ]; then
+                    say "simulator: $device on $runtime"
+                    echo "$device on $runtime" >"$out/simulator.txt"
+                    break 2
+                fi
+                say "no $device on $runtime"
+                udid=""
+            done
+        done
+        [ -n "$udid" ] || { echo "could not create a simulator on any of: $runtimes" >&2; xcrun simctl list devicetypes | grep -i iphone; exit 1; }
+    fi
     echo "$udid" >"$udid_file"
     limit 300 xcrun simctl boot "$udid"
     limit 600 xcrun simctl bootstatus "$udid" -b
