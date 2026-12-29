@@ -120,7 +120,7 @@ The app keeps its own log: the exact iOS version, model and chip, the page's err
 | `web-dev/tools/` | `build_ios_packs.py` cuts `web/assets` into the packs the app downloads. `check_assets.py`, with `needed.py` and `build_packs.py`, says whether `web/assets` is complete. `build_animations.py` is upstream's exporter of the motion tracks, kept because a test reads it. |
 | `.github/workflows/ios.yml` | Tests, builds and publishes all of it. |
 
-GitHub Actions builds the app, with no Mac and no signing. A push to the `main` or `ios` branch runs the engine tests and the asset check, cuts the asset packs, builds the app and runs it in the simulators, and leaves the unsigned IPA and the packs on the release [`ios-latest`](https://github.com/phantasmoon66/TsukiREforIOS/releases/tag/ios-latest).
+GitHub Actions builds the app, with no Mac and no signing. A push to the `main` or `ios` branch runs the engine tests and the asset check, cuts the asset packs, builds the app and runs it in the simulators, leaving the unsigned IPA on [`ios-latest`](https://github.com/phantasmoon66/TsukiREforIOS/releases/tag/ios-latest) and the asset packs separately on [`ios-assets`](https://github.com/phantasmoon66/TsukiREforIOS/releases/tag/ios-assets).
 
 The tests need Node.js and no packages: `node --test web-dev/tests/*.test.mjs`. The asset check: `python3 web-dev/ios/ci/check_assets_repo.py`.
 

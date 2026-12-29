@@ -9,8 +9,8 @@ tag="$1"; dir="$2"
 [ -f "$dir/index.json" ] || { echo "no $dir/index.json" >&2; exit 1; }
 
 if ! gh release view "$tag" >/dev/null 2>&1; then
-    gh release create "$tag" --prerelease --target "${GITHUB_SHA:-HEAD}" --title "iOS: latest build" \
-        --notes "The unsigned IPA and the asset packs of the iOS app, replaced by every push to the ios branch. See web-dev/ios/README.md."
+    gh release create "$tag" --prerelease --target "${GITHUB_SHA:-HEAD}" --title "iOS: asset packs" \
+        --notes "Asset packs (index.json and .part files) downloaded by the iOS/iPadOS app on first launch. Download the app IPA separately from the ios-latest release."
 fi
 
 have="$(mktemp)"; want="$(mktemp)"

@@ -2,7 +2,7 @@ name: iOS
 
 # The iPhone app (web-dev/ios). There is no Mac behind this repository: these runs are the only build and test
 # environment, so every job prints what it finds and uploads its logs, screenshots and result bundles even when a
-# step fails. A push to `main` or `ios` ends with the unsigned IPA and the asset packs on the release `ios-latest`.
+# step fails. A push to `main` or `ios` publishes the unsigned IPA to `ios-latest` and the asset packs to `ios-assets`.
 on:
   push:
     branches: [main, ios]
@@ -17,6 +17,7 @@ concurrency:
 
 env:
   RELEASE_TAG: ios-latest
+  ASSETS_TAG: ios-assets
 
 jobs:
   test:
@@ -87,7 +88,7 @@ jobs:
       - name: Publish the packs on the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: web-dev/ios/ci/publish_packs.sh "$RELEASE_TAG" web-dev/ios/build/packs
+        run: web-dev/ios/ci/publish_packs.sh "$ASSETS_TAG" web-dev/ios/build/packs
 
   app:
     name: App (${{ matrix.name }}, ${{ matrix.scenario }})
@@ -149,7 +150,7 @@ jobs:
       SIM_DEVICE: ${{ matrix.device || 'iphone' }}
       HOMEBREW_NO_AUTO_UPDATE: '1'
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
-      ASSET_URL: https://github.com/${{ github.repository }}/releases/download/ios-latest/
+      ASSET_URL: https://github.com/${{ github.repository }}/releases/download/ios-assets/
       ARTIFACT: ci-ios${{ matrix.ios }}-${{ matrix.scenario }}${{ matrix.device && format('-{0}', matrix.device) || '' }}
     steps:
       - name: Check out
