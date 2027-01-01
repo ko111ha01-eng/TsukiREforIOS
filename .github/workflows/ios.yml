@@ -24,7 +24,7 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       HOMEBREW_NO_AUTO_UPDATE: '1'
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
-      ASSET_URL: https://github.com
+      ASSET_URL: https://github.com/phantasmoon66/TsukiREforIOS/releases/download/ios-assets/
     steps:
       - name: Check out
         uses: actions/checkout@v4
