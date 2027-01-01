@@ -212,7 +212,9 @@ final class GameViewController: UIViewController, WKNavigationDelegate, WKUIDele
         web.scrollView.pinchGestureRecognizer?.isEnabled = false
         web.allowsBackForwardNavigationGestures = false
         web.allowsLinkPreview = false
-        web.isInspectable = Config.debugUI   // Safari's Web Inspector, for whoever has a Mac
+        if #available(iOS 16.4, *) {
+        web.isInspectable = Config.debugUI // Safari's Web Inspector, for whoever has a Mac
+        }
         return web
     }
 
