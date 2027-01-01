@@ -118,6 +118,38 @@
     return was;
   };
 
+  // ---- Ogg Opus polyfill for iOS 15 ----
+  try {
+    const BaseCtx = window.AudioContext || window.webkitAudioContext;
+    if (BaseCtx && BaseCtx.prototype && BaseCtx.prototype.decodeAudioData) {
+      const origDecode = BaseCtx.prototype.decodeAudioData;
+      let decoder = null;
+      let queue = Promise.resolve();
+      BaseCtx.prototype.decodeAudioData = function (arrayBuffer, successCb, errorCb) {
+        const copy = arrayBuffer.slice(0);
+        const p = origDecode.call(this, arrayBuffer).catch((err) => {
+          const Lib = window["ogg-opus-decoder"];
+          if (!Lib || !Lib.OggOpusDecoder) throw err;
+          queue = queue.then(async () => {
+            if (!decoder) {
+              decoder = new Lib.OggOpusDecoder();
+              await decoder.ready;
+            }
+            const res = await decoder.decode(new Uint8Array(copy));
+            const buf = this.createBuffer(res.channelData.length, res.samplesDecoded, res.sampleRate);
+            for (let ch = 0; ch < res.channelData.length; ch++) {
+              buf.copyToChannel(res.channelData[ch], ch);
+            }
+            return buf;
+          });
+          return queue;
+        });
+        if (successCb) p.then(successCb, errorCb || (() => {}));
+        return p;
+      };
+    }
+  } catch (e) { log("error", `opus polyfill: ${show(e)}`); }
+
   // ---- what this device can decode, asked once as the game starts ------------------------------------------------------
   if (N.mode === "game") {
     // AV1 (base pack) and H.264 (universal fallback pack). canPlayType says "probably" even where there is no decoder;
