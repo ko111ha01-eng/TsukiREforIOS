@@ -27,7 +27,7 @@ jobs:
       ASSET_URL: https://github.com
     steps:
       - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v4
         with:
           persist-credentials: false
           sparse-checkout-cone-mode: false
@@ -40,7 +40,7 @@ jobs:
         run: web-dev/ios/build_ipa.sh --device --asset-url "$ASSET_URL"
       - name: Upload the IPA
         if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@v4
         with:
           name: Tsukihime-unsigned-ipa
           path: web-dev/ios/build/Tsukihime-unsigned.ipa
@@ -48,7 +48,7 @@ jobs:
           retention-days: 30
       - name: Upload build logs
         if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@v4
         with:
           name: build-logs
           path: web-dev/ios/build/logs
