@@ -193,12 +193,17 @@ final class GameViewController: UIViewController, WKNavigationDelegate, WKUIDele
         let content = config.userContentController
         content.add(WeakScriptMessageHandler(self), name: "tsuki")
         content.addUserScript(WKUserScript(source: nativeScript(), injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        let opusURL = Bundle.main.bundleURL.appendingPathComponent("native/ogg-opus-decoder.min.js")
+        if let opusJS = try? String(contentsOf: opusURL, encoding: .utf8) {
+            content.addUserScript(WKUserScript(source: opusJS, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
         let bridgeURL = Bundle.main.bundleURL.appendingPathComponent("native/bridge.js")
         if let bridge = try? String(contentsOf: bridgeURL, encoding: .utf8) {
             content.addUserScript(WKUserScript(source: bridge, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         } else {
             tlog("app", "bridge.js is missing from the bundle")
         }
+
 
         let web = WKWebView(frame: view.bounds, configuration: config)
         web.navigationDelegate = self
