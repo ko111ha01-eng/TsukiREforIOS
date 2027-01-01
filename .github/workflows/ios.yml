@@ -34,7 +34,7 @@ jobs:
           sparse-checkout: |
             /*
             !/web/assets/
-     - name: Install XcodeGen
+      - name: Install XcodeGen
         run: brew install xcodegen && xcodegen --version
       - name: Download Ogg Opus decoder
         run: |
