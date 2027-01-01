@@ -34,8 +34,12 @@ jobs:
           sparse-checkout: |
             /*
             !/web/assets/
-      - name: Install XcodeGen
+     - name: Install XcodeGen
         run: brew install xcodegen && xcodegen --version
+      - name: Download Ogg Opus decoder
+        run: |
+          npm install --no-save ogg-opus-decoder@1.6.13
+          cp node_modules/ogg-opus-decoder/dist/ogg-opus-decoder.min.js web-dev/ios/App/native/ogg-opus-decoder.min.js
       - name: Build IPA
         run: web-dev/ios/build_ipa.sh --device --asset-url "$ASSET_URL"
       - name: Upload the IPA
